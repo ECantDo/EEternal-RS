@@ -47,12 +47,17 @@ const STARTPOS: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1
 
 // TODO: tune these (chessEngine's values for now)
 const OPENING_PLIES_MIN: u64 = 8;
-const OPENING_PLIES_MAX: u64 = 10;
+const OPENING_PLIES_MAX: u64 = 14;
 const OPENING_MAX_EVAL: i32 = 500; // throw the opening away if it's this lopsided
 const OPENING_CHECK_NODES: u64 = 10000; // double check that the opening isn't horrible
 const MAX_PLIES: usize = 256; // Games longer than this are less good
-const WIN_ADJ_EVAL: i32 = 2000; // |eval| at least this ...
-const WIN_ADJ_PLIES: u32 = 6; // ... this many plies in a row: win for that side
+const WIN_ADJ_EVAL: i32 = 1500; // |eval| at least this ...
+const WIN_ADJ_PLIES: u32 = 4; // ... this many plies in a row: win for that side
+const MATE_ADJ_PLIES: u32 = 2; // a mate score from both sides' searches in a row (the mating side, then the mated one): win
+// Training skips positions before this game ply (viriformat's Filter::min_ply, counted from the start position, the
+// random opening included), so moves searched before it only need to keep the game going: they get a tenth of the nodes
+const TRAIN_MIN_PLY: usize = 16;
+const PRE_TRAIN_NODES_DIV: u64 = 10;
 const DRAW_ADJ_MIN_PLY: usize = 40; // after move 40 ...
 const DRAW_ADJ_EVAL: i32 = 15; // ... |eval| at most this ...
 const DRAW_ADJ_PLIES: u32 = 8; // ... this many plies in a row: draw
@@ -145,6 +150,12 @@ const fn white_relative(score: i32, stm: Color) -> i32 {
 	}
 }
 
+/// Plies since the start position (what viriformat's filter compares with TRAIN_MIN_PLY). Datagen games start from
+/// Board::startpos(), whose move counter is plies played: full_move_number() is that / 2, and the side to move the rest.
+fn game_ply(board: &Board) -> usize {
+	board.full_move_number() * 2 + usize::from(board.side_to_move() == Color::Black)
+}
+
 /// Startpos plus a few random moves, played on both boards (the engine's and viriformat's).
 /// `None` if a random move ran into mate/stalemate or the position came out too lopsided.
 fn random_opening(rng: &mut Rng, search_data: &mut SearchData) -> Option<(Board, ViriBoard)> {
@@ -177,6 +188,8 @@ fn play_game(mut board: Board, start: &ViriBoard, mut search: impl FnMut(&Board)
 	let mut game = Game::new(start);
 	let mut win_streak = 0;
 	let mut draw_streak = 0;
+	let mut mate_streak = 0;
+	let mut mate_winner = 0;
 
 	let outcome = loop {
 		if legal_moves(&board).is_empty() {
@@ -207,8 +220,19 @@ fn play_game(mut board: Board, start: &ViriBoard, mut search: impl FnMut(&Board)
 		game.add_move(move_to_viri(mv, &board), white_score.clamp(-32000, 32000) as i16);
 		board.make_move(mv);
 
-		// Adjudication (skip it on mate scores: those games get to play out the mate)
+		// Adjudication. A mate score isn't trained on (the filter drops it), so once both sides' searches agree on the
+		// mate the game ends there instead of playing it out
 		let mate = score.abs() >= Score::MATE_IN_MAX;
+		let winner = white_score.signum();
+		mate_streak = if mate && (mate_streak == 0 || winner == mate_winner) { mate_streak + 1 } else { u32::from(mate) };
+		mate_winner = winner;
+		if mate_streak >= MATE_ADJ_PLIES {
+			break if white_score > 0 {
+				GameOutcome::WhiteWin(WinType::Adjudication)
+			} else {
+				GameOutcome::BlackWin(WinType::Adjudication)
+			};
+		}
 		win_streak = if !mate && white_score.abs() >= WIN_ADJ_EVAL { win_streak + 1 } else { 0 };
 		draw_streak = if game.len() >= DRAW_ADJ_MIN_PLY && white_score.abs() <= DRAW_ADJ_EVAL {
 			draw_streak + 1
@@ -281,7 +305,7 @@ fn worker(id: usize, nodes: u64, games: u64, path: String, pairing: Pairing) -> 
 		let big_color = if n % 2 == 1 { Color::White } else { Color::Black };
 		let game = play_game(board, &viri, |board| {
 			let i = if searchers.len() == 1 || board.side_to_move() == big_color { 0 } else { 1 };
-			search(&mut searchers[i], board, nodes)
+			search(&mut searchers[i], board, if game_ply(board) < TRAIN_MIN_PLY { (nodes / PRE_TRAIN_NODES_DIV).max(1) } else { nodes })
 		});
 		positions += game.len() as u64;
 		game.serialise_into(&mut out)?;
