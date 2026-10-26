@@ -83,7 +83,7 @@ pub fn bench<const PRETTY: bool>(args: &[&str]) {
 		.and_then(|v| v.parse().ok())
 		.unwrap_or(DEFAULT_DEPTH);
 
-	let mut shared_data = SharedData::new();
+	let shared_data = SharedData::new();
 	shared_data.tt.resize(hash);
 	let shared_data = Arc::new(shared_data);
 

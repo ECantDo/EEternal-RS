@@ -90,7 +90,7 @@ impl TimeManager {
 			Limits::Infinite | Limits::Depth(_) | Limits::Mate(_) => false,
 			Limits::Nodes(maximum) => search_data.shared_data.nodes.count() > maximum,
 			// Don't constantly check time ... let it search ~2k nodes first
-			_ => search_data.nodes() & 2047 == 2047 && self.start_time.elapsed() >= self.hard_bound,
+			_ => search_data.thread_nodes() & 2047 == 2047 && self.start_time.elapsed() >= self.hard_bound,
 		}
 	}
 

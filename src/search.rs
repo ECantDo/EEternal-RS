@@ -53,13 +53,20 @@ impl NodeType for NonPV {
 	const ROOT: bool = false;
 }
 
+/// A search on one thread
 pub fn start_search<Display: DisplayOutput>(search_data: &mut SearchData) -> Move {
+	search_data.shared_data.tt.new_search();
+	iterative_deepening::<Display>(search_data)
+}
+
+/// One thread's iterative deepening. `start_search` bumps the TT age first; `ThreadPool::execute_searches`
+/// does that itself.
+pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData) -> Move {
 	let max_depth = match search_data.time_manager.limits() {
 		Limits::Depth(depth) => depth as usize,
 		_ => MAX_PLY - 1,
 	};
 
-	search_data.shared_data.tt.new_search();
 	search_data.nnue.reset(&search_data.board);
 
 	search_data.root_move.mv = Move::NONE;
@@ -155,7 +162,7 @@ fn search<Node: NodeType>(
 	debug_assert!(ply as usize <= MAX_PLY);
 	debug_assert!(-Score::INF <= alpha && alpha < beta && beta <= Score::INF);
 
-	search_data.shared_data.nodes.increment();
+	search_data.shared_data.nodes.increment(search_data.thread_id);
 	search_data.sel_depth = search_data.sel_depth.max(ply as usize + 1);
 
 	if !Node::ROOT && Node::PV {

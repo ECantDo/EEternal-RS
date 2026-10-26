@@ -1,10 +1,8 @@
-use crate::search::PrintOutput;
+use std::time::Instant;
+use crate::threads::ThreadPool;
 use crate::{
 	board::{Board, generate_moves::AllMoves},
-	search::{
-		search_types::{SearchData, SharedData},
-		start_search,
-	},
+	search::search_types::SharedData,
 	settings::Settings,
 	time_manager::{Limits, TimeManager},
 	types::{
@@ -15,29 +13,105 @@ use crate::{
 };
 use std::{
 	io::{self, BufRead, Write},
-	sync::{Arc, atomic::Ordering},
+	sync::{
+		Arc,
+		atomic::Ordering,
+		mpsc::{self, Receiver, Sender},
+	},
 };
 
+/// The `SharedData` for `listen` and `message_loop`: node counts for every thread the pool allows, and
+/// `stop` set, which means "not searching" between searches
+pub fn new_shared() -> Arc<SharedData> {
+	let shared = SharedData::with_threads(ThreadPool::available_threads());
+	shared.stop.store(true, Ordering::Relaxed);
+	Arc::new(shared)
+}
+
+/// Stdin on its own thread, the main loop on this one (it's busy for a whole search), like Reckless
 pub fn run_uci() {
-	let stdin = io::stdin();
-	let mut board = Board::startpos();
-	let mut shared_data: Arc<SharedData> = Arc::new(SharedData::new());
+	let shared = new_shared();
+	let (tx, rx) = mpsc::channel();
 
-	// Holds the SearchData when no search thread owns it.
-	let mut search_data: Option<SearchData> = Some(SearchData::new(Arc::clone(&shared_data)));
-	let mut search_thread: Option<std::thread::JoinHandle<SearchData>> = None;
-
-	for line in stdin.lock().lines() {
-		let line = match line {
-			Ok(l) => l,
-			Err(e) => {
-				eprintln!("Error! {e}");
-				break;
+	let listener = Arc::clone(&shared);
+	std::thread::spawn(move || {
+		for line in io::stdin().lock().lines() {
+			let line = match line {
+				Ok(l) => l,
+				Err(e) => {
+					eprintln!("Error! {e}");
+					break;
+				}
+			};
+			if !listen(&line, &listener, &tx) {
+				return;
 			}
-		};
+		}
+		// EOF
+		listen("quit", &listener, &tx);
+	});
+
+	message_loop(shared, rx);
+}
+
+/// Handles what can't wait for the main loop (`isready`, `stop`, `quit`) and queues the rest for it, like
+/// Reckless's stdin listener. Returns false after `quit`.
+pub fn listen(line: &str, shared: &SharedData, tx: &Sender<String>) -> bool {
+	let line = line.trim();
+	match line {
+		"isready" => println!("readyok"),
+		"stop" => shared.stop.store(true, Ordering::Relaxed),
+		"quit" => {
+			shared.stop.store(true, Ordering::Relaxed);
+			let _ = tx.send("quit".to_string());
+			return false;
+		}
+		_ => {
+			// According to the UCI specs, commands that are unexpected in the current state should be
+			// ignored silently. (https://backscattering.de/chess/uci/#unexpected)
+			if shared.stop.load(Ordering::Relaxed) {
+				// Searching from here on, so a `stop` sent right behind the `go` isn't lost
+				if line.split_whitespace().next() == Some("go") {
+					shared.stop.store(false, Ordering::Relaxed);
+				}
+				let _ = tx.send(line.to_string());
+			}
+		}
+	}
+	true
+}
+
+/// Runs the commands `listen` queued, one at a time, until `quit`
+pub fn message_loop(shared: Arc<SharedData>, rx: Receiver<String>) {
+	let mut uci = Uci::new(shared);
+	while let Ok(line) = rx.recv() {
+		if !uci.handle(&line) {
+			break;
+		}
+		io::stdout().flush().unwrap();
+	}
+}
+
+struct Uci {
+	board: Board,
+	shared_data: Arc<SharedData>,
+	threads: ThreadPool,
+}
+
+impl Uci {
+	fn new(shared_data: Arc<SharedData>) -> Self {
+		Self {
+			board: Board::startpos(),
+			threads: ThreadPool::new(Arc::clone(&shared_data)),
+			shared_data,
+		}
+	}
+
+	/// Returns false on `quit`
+	fn handle(&mut self, line: &str) -> bool {
 		let line = line.trim();
 		if line.is_empty() {
-			continue;
+			return true;
 		}
 
 		let (cmd, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -57,63 +131,32 @@ pub fn run_uci() {
 					Settings::TT_MIN_SIZE,
 					Settings::TT_MAX_SIZE
 				);
+				println!(
+					"option name Threads type spin default 1 min 1 max {}",
+					ThreadPool::available_threads()
+				);
 				println!("uciok");
 			}
 			"isready" => println!("readyok"),
 			"ucinewgame" => {
-				board = Board::startpos();
-				if let Some(handle) = search_thread.take() {
-					shared_data.stop.store(true, Ordering::Relaxed);
-					let _ = handle.join();
-				}
+				self.board = Board::startpos();
 				// Fresh history/killers/PV for a new game.
-				search_data = Some(SearchData::new(Arc::clone(&shared_data)));
+				self.threads.clear();
 			}
-			"position" => handle_position(&mut board, rest),
-			"go" => {
-				if let Some(handle) = search_thread.take() {
-					shared_data.stop.store(true, Ordering::Relaxed);
-					if let Ok(returned) = handle.join() {
-						search_data = Some(returned);
-					}
-				}
-				shared_data.stop.store(false, Ordering::Relaxed);
-				shared_data.nodes.reset();
-
-				let sd = search_data
-					.take()
-					.expect("search_data missing — a search must still be running");
-				let board_clone = board.clone();
-				let rest_owned = rest.to_string();
-
-				search_thread = Some(std::thread::spawn(move || {
-					handle_go(board_clone, &rest_owned, sd)
-				}));
-			}
-			"setoption" => {
-				if let Some(handle) = search_thread.take() {
-					shared_data.stop.store(true, Ordering::Relaxed);
-					let _ = handle.join();
-				}
-				// SearchData holds an Arc clone, so drop it for the Hash resize (Arc::get_mut)
-				drop(search_data.take());
-				handle_setoption(rest, &mut shared_data);
-				search_data = Some(SearchData::new(Arc::clone(&shared_data)));
-			}
-			"stop" => shared_data.stop.store(true, Ordering::Relaxed),
-			"quit" => {
-				shared_data.stop.store(true, Ordering::Relaxed);
-				break;
-			}
-			"d" => println!("{board}"),
+			"position" => handle_position(&mut self.board, rest),
+			"go" => self.go(rest),
+			"setoption" => self.handle_setoption(rest),
+			"stop" => self.shared_data.stop.store(true, Ordering::Relaxed),
+			"quit" => return false,
+			"d" => println!("{}", self.board),
 			"eval" => {
 				// static NNUE eval of the current position, side to move relative (bullet's checkpoint eval matches it)
 				let mut nnue = crate::nnue::NNUE::new();
-				nnue.reset(&board);
+				nnue.reset(&self.board);
 				println!(
 					"NNUE eval ({} net): {} cp",
 					crate::nnue::active_net().name(),
-					nnue.evaluate(&board)
+					nnue.evaluate(&self.board)
 				);
 			}
 			"bench" => {
@@ -129,13 +172,100 @@ pub fn run_uci() {
 				eprintln!("Unknown option {}", line)
 			} // ignore anything we don't handle yet (setoption, debug, etc.)
 		}
+		true
+	}
 
+	/// Blocks for the whole search; `listen` handles `stop` meanwhile
+	fn go(&mut self, rest: &str) {
+		let parts: Vec<&str> = rest.split_whitespace().collect();
+
+		if parts.len() >= 1 && parts[0].contains("perft") {
+			let start = Instant::now();
+			let nodes: u64;
+			let perft_depth: usize = parts.get(1).unwrap_or(&"4").parse().unwrap_or(4);
+			if parts[0] == "perft" {
+				nodes = self.board.perft(perft_depth);
+			} else if parts[0] == "bulkperft" {
+				nodes = self.board.perft_bulk(perft_depth);
+			} else {
+				nodes = 0;
+			}
+			println!("Nodes: {} \t | {} ms", nodes, start.elapsed().as_millis());
+			self.shared_data.stop.store(true, Ordering::Relaxed);
+			return;
+		}
+
+		let limits = parse_limits(self.board.side_to_move(), &*parts);
+
+		let main = self.threads.main_thread();
+		main.set_board(&self.board);
+		main.new_search();
+		// TODO : Figure out overhead (guessing 15ms)
+		main.time_manager = TimeManager::new(limits, self.board.full_move_number(), 15);
+
+
+		let mv = self.threads.execute_searches();
+		println!("bestmove {}", mv.to_uci());
 		io::stdout().flush().unwrap();
 	}
 
-	if let Some(handle) = search_thread.take() {
-		shared_data.stop.store(true, Ordering::Relaxed);
-		let _ = handle.join();
+	fn handle_setoption(&mut self, rest: &str) {
+		let Some(after_name) = rest.strip_prefix("name ") else {
+			return;
+		};
+
+		let Some(value_idx) = after_name.find(" value ") else {
+			return;
+		};
+
+		let name = after_name[..value_idx].trim();
+		let value = after_name[value_idx + " value ".len()..].trim();
+
+		if name.eq_ignore_ascii_case("EvalFile") {
+			// GUIs may send the default back, so treat it as "use the embedded net"
+			if value.is_empty() || value == "<empty>" {
+				if crate::nnue::try_init_embedded() {
+					println!("info string Using the embedded NNUE network");
+				}
+				return;
+			}
+			match crate::nnue::init_from_file(value) {
+				Ok(net) => println!(
+					"info string Loaded NNUE network from {value} as the {} net",
+					net.name()
+				),
+				Err(e) => eprintln!("info string {e}"),
+			}
+		} else if name.eq_ignore_ascii_case("Net") {
+			// big: strongest per node; small: about 1.4x the speed (the default without AVX2)
+			match crate::nnue::NetSize::parse(value) {
+				Some(net) => {
+					crate::nnue::set_net(net);
+					println!("info string Using the {} net", net.name());
+				}
+				None => eprintln!("info string Net is big or small, not {value}"),
+			}
+		} else if name.eq_ignore_ascii_case("Hash") {
+			let parsed_value: usize = value.parse().unwrap_or(Settings::DEFAULT_TT_SIZE_MB);
+			if parsed_value < Settings::TT_MIN_SIZE || parsed_value > Settings::TT_MAX_SIZE {
+				eprintln!("Invalid tt size");
+				return;
+			}
+			// No search is running: this loop is the one that would be running it
+			self.shared_data.resize_tt(parsed_value);
+			println!("info string resized TT to {} mb", parsed_value);
+		} else if name.eq_ignore_ascii_case("Threads") {
+			match value.parse::<usize>() {
+				Ok(n) if (1..=ThreadPool::available_threads()).contains(&n) => {
+					self.threads.set_count(n);
+					println!("info string Using {n} threads");
+				}
+				_ => eprintln!(
+					"info string Threads is 1 to {}, not {value}",
+					ThreadPool::available_threads()
+				),
+			}
+		}
 	}
 }
 
@@ -162,42 +292,6 @@ fn handle_position(board: &mut Board, rest: &str) {
 			}
 		}
 	}
-}
-
-fn handle_go(mut board: Board, rest: &str, mut search_data: SearchData) -> SearchData {
-	let parts: Vec<&str> = rest.split_whitespace().collect();
-
-	if parts.len() >= 1 && parts[0].contains("perft") {
-		let start = std::time::Instant::now();
-		let nodes: u64;
-		let perft_depth: usize = parts.get(1).unwrap_or(&"4").parse().unwrap_or(4);
-		if parts[0] == "perft" {
-			nodes = board.perft(perft_depth);
-		} else if parts[0] == "bulkperft" {
-			nodes = board.perft_bulk(perft_depth);
-		} else {
-			nodes = 0;
-		}
-		println!("Nodes: {} \t | {} ms", nodes, start.elapsed().as_millis());
-		return search_data;
-	}
-
-	let limits = parse_limits(board.side_to_move(), &*parts);
-
-	if matches!(limits, Limits::Infinite) {
-		return search_data; // Can do inf, no way to stop
-	}
-
-	search_data.set_board(&board);
-	search_data.new_search();
-	// TODO : Figure out overhead (guessing 15ms)
-	search_data.time_manager = TimeManager::new(limits, board.full_move_number(), 15);
-
-	let mv = start_search::<PrintOutput>(&mut search_data);
-	println!("bestmove {}", mv.to_uci());
-	io::stdout().flush().unwrap();
-
-	search_data
 }
 
 fn parse_limits(color: Color, tokens: &[&str]) -> Limits {
@@ -267,56 +361,4 @@ fn parse_uci_move(board: &mut Board, uci: &str) -> Option<MoveEntry> {
 			&& (!move_entry.mv().is_promotion()
 				|| Some(move_entry.mv().promotion_piece_type()) == promo)
 	})
-}
-
-fn handle_setoption(rest: &str, shared_data: &mut Arc<SharedData>) {
-	let Some(after_name) = rest.strip_prefix("name ") else {
-		return;
-	};
-
-	let Some(value_idx) = after_name.find(" value ") else {
-		return;
-	};
-
-	let name = after_name[..value_idx].trim();
-	let value = after_name[value_idx + " value ".len()..].trim();
-
-	if name.eq_ignore_ascii_case("EvalFile") {
-		// GUIs may send the default back, so treat it as "use the embedded net"
-		if value.is_empty() || value == "<empty>" {
-			if crate::nnue::try_init_embedded() {
-				println!("info string Using the embedded NNUE network");
-			}
-			return;
-		}
-		match crate::nnue::init_from_file(value) {
-			Ok(net) => println!(
-				"info string Loaded NNUE network from {value} as the {} net",
-				net.name()
-			),
-			Err(e) => eprintln!("info string {e}"),
-		}
-	} else if name.eq_ignore_ascii_case("Net") {
-		// big: strongest per node; small: about 1.4x the speed (the default without AVX2)
-		match crate::nnue::NetSize::parse(value) {
-			Some(net) => {
-				crate::nnue::set_net(net);
-				println!("info string Using the {} net", net.name());
-			}
-			None => eprintln!("info string Net is big or small, not {value}"),
-		}
-	} else if name.eq_ignore_ascii_case("Hash") {
-		match Arc::get_mut(shared_data) {
-			Some(data) => {
-				let parsed_value: usize = value.parse().unwrap_or(Settings::DEFAULT_TT_SIZE_MB);
-				if parsed_value < Settings::TT_MIN_SIZE || parsed_value > Settings::TT_MAX_SIZE {
-					eprintln!("Invalid tt size");
-					return;
-				}
-				data.resize_tt(parsed_value);
-				println!("info string resized TT to {} mb", parsed_value);
-			}
-			None => eprintln!("Cannot operate on `shared_data` at this time."),
-		}
-	}
 }

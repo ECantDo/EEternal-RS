@@ -260,7 +260,7 @@ fn play_game(mut board: Board, start: &ViriBoard, mut search: impl FnMut(&Board)
 /// between threads) and its own output file.
 /// A worker's search state: its own TT/history (cleared between games), on a pinned net or the global one.
 fn searcher(net: Option<NetSize>) -> SearchData {
-	let mut shared_data = SharedData::new();
+	let shared_data = SharedData::new();
 	shared_data.tt.resize(HASH_MB);
 	let mut search_data = SearchData::new(Arc::new(shared_data));
 	search_data.nnue.force_net(net);

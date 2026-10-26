@@ -23,7 +23,7 @@ pub fn qsearch<NODE: NodeType>(
 	debug_assert!(-Score::INF <= alpha && alpha < beta && beta <= Score::INF);
 	// debug_assert!(NODE::PV || alpha == beta - 1);
 
-	search_data.shared_data.nodes.increment();
+	search_data.shared_data.nodes.increment(search_data.thread_id);
 	search_data.sel_depth = search_data.sel_depth.max(ply as usize + 1);
 
 	if alpha >= beta {

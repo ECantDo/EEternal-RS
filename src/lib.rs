@@ -9,6 +9,7 @@ pub mod search;
 #[cfg(feature = "data_gen")]
 pub mod self_play;
 pub mod settings;
+pub mod threads;
 pub mod time_manager;
 pub mod types;
 pub mod uci;

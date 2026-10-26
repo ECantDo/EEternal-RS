@@ -1,6 +1,7 @@
 use crate::types::moves::Move;
 #[cfg(feature = "nightly")]
 use std::hint::{Locality, prefetch_read};
+use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 const AGE_CYCLE: u8 = 1 << 5;
@@ -132,33 +133,53 @@ pub struct ProbeResult {
 	pub depth: i32, // -1 if nothing found
 }
 
+/// The clusters sit in an `UnsafeCell` so `resize` works through a shared reference (the UCI listener
+/// thread keeps one), like Reckless's TT. Entries are atomics; only the Vec itself is unsynchronised.
 pub struct TranspositionTable {
-	clusters: Vec<TTCluster>,
+	clusters: UnsafeCell<Vec<TTCluster>>,
 	age: AtomicU8,
 }
 
+// SAFETY: see `resize`, the only `&self` method that changes the Vec
+unsafe impl Sync for TranspositionTable {}
+
 impl TranspositionTable {
 	pub fn new(size_mb: usize) -> Self {
-		let cluster_bytes = size_of::<TTCluster>();
-		let num_clusters = (size_mb * 1024 * 1024 / cluster_bytes).max(1);
-		let mut clusters = Vec::with_capacity(num_clusters);
-		clusters.resize_with(num_clusters, TTCluster::empty);
 		Self {
-			clusters,
+			clusters: UnsafeCell::new(Self::allocate(size_mb)),
 			age: AtomicU8::new(0),
 		}
 	}
 
-	pub fn resize(&mut self, size_mb: usize) {
-		*self = Self::new(size_mb);
+	fn allocate(size_mb: usize) -> Vec<TTCluster> {
+		let cluster_bytes = size_of::<TTCluster>();
+		let num_clusters = (size_mb * 1024 * 1024 / cluster_bytes).max(1);
+		let mut clusters = Vec::with_capacity(num_clusters);
+		clusters.resize_with(num_clusters, TTCluster::empty);
+		clusters
+	}
+
+	fn clusters(&self) -> &Vec<TTCluster> {
+		// SAFETY: nothing replaces the Vec while a reference from here is alive (see `resize`)
+		unsafe { &*self.clusters.get() }
+	}
+
+	/// Must not run while anything searches with this table (the UCI main loop only calls it between searches)
+	pub fn resize(&self, size_mb: usize) {
+		let clusters = Self::allocate(size_mb);
+		// SAFETY: no search is running, so nobody holds a reference into the old Vec
+		unsafe { *self.clusters.get() = clusters };
+		self.age.store(0, Ordering::Relaxed);
 	}
 
 	pub fn clear(&mut self) {
 		self.clusters
+			.get_mut()
 			.iter_mut()
 			.for_each(|c| *c = TTCluster::empty());
 		self.age.store(0, Ordering::Relaxed);
 	}
+
 
 	pub fn new_search(&self) {
 		let age = self.age.load(Ordering::Relaxed);
@@ -166,7 +187,7 @@ impl TranspositionTable {
 	}
 
 	fn index(&self, key: u64) -> usize {
-		(((key as u128) * (self.clusters.len() as u128)) >> 64) as usize
+		(((key as u128) * (self.clusters().len() as u128)) >> 64) as usize
 	}
 
 	fn verification_key(key: u64) -> u16 {
@@ -197,7 +218,7 @@ impl TranspositionTable {
 
 	pub fn probe(&self, key: u64, depth: i32, alpha: i32, beta: i32, ply: i32) -> ProbeResult {
 		// return         ProbeResult { score: None, best_move: Move::NONE, depth: -1 };
-		let cluster = &self.clusters[self.index(key)];
+		let cluster = &self.clusters()[self.index(key)];
 		let verify = Self::verification_key(key);
 
 		for i in 0..CLUSTER_SIZE {
@@ -238,7 +259,7 @@ impl TranspositionTable {
 	}
 
 	pub fn store(&self, key: u64, mv: Move, depth: i32, score: i32, bound: Bound, ply: i32) {
-		let cluster = &self.clusters[self.index(key)];
+		let cluster = &self.clusters()[self.index(key)];
 		let verify = Self::verification_key(key);
 		let age = self.age.load(Ordering::Relaxed);
 		let depth_u8 = depth.clamp(0, u8::MAX as i32) as u8;
@@ -288,7 +309,7 @@ impl TranspositionTable {
 		let age = self.age.load(Ordering::Relaxed);
 		let mut total = 0;
 		let mut filled = 0;
-		for cluster in self.clusters.iter().take(1000) {
+		for cluster in self.clusters().iter().take(1000) {
 			for i in 0..CLUSTER_SIZE {
 				total += 1;
 				let e = cluster.load(i);
@@ -307,7 +328,7 @@ impl TranspositionTable {
 		#[cfg(feature = "nightly")]
 		{
 			use std::hint::{Locality, prefetch_read};
-			prefetch_read(self.clusters.as_ptr().wrapping_add(idx), Locality::L1);
+			prefetch_read(self.clusters().as_ptr().wrapping_add(idx), Locality::L1);
 		}
 
 		#[cfg(not(feature = "nightly"))]
@@ -318,7 +339,7 @@ impl TranspositionTable {
 			#[cfg(target_arch = "x86_64")]
 			use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
 
-			_mm_prefetch(self.clusters.as_ptr().add(idx) as *const i8, _MM_HINT_T0);
+			_mm_prefetch(self.clusters().as_ptr().add(idx) as *const i8, _MM_HINT_T0);
 		}
 	}
 }

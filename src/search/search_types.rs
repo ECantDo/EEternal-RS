@@ -11,7 +11,8 @@ use crate::{
 use std::ops::{Index, IndexMut};
 use std::sync::{
 	Arc, LazyLock,
-	atomic::{AtomicBool, AtomicU64, Ordering},
+	atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+
 };
 use crate::history::CorrectionHistory;
 
@@ -42,22 +43,29 @@ impl Default for RootMove {
 // =================================================================================================
 pub struct SharedData {
 	// tt
-	pub nodes: Counter,
+	pub nodes: NodeCounter,
 	pub stop: AtomicBool,
 	pub tt: TranspositionTable,
 }
 
 impl SharedData {
 	pub fn new() -> Self {
+		Self::with_threads(1)
+	}
+
+	/// Node counts for up to `threads` threads (thread ids `0..threads`; `nodes.set_threads` picks how
+	/// many are in use)
+	pub fn with_threads(threads: usize) -> Self {
 		Self {
-			nodes: Counter::default(),
+			nodes: NodeCounter::new(threads),
 			stop: AtomicBool::new(false),
 			tt: TranspositionTable::new(Settings::DEFAULT_TT_SIZE_MB),
 		}
 	}
 
-	pub fn resize_tt(&mut self, tt_size: usize) {
-		self.tt = TranspositionTable::new(tt_size);
+	/// Only between searches, see `TranspositionTable::resize`
+	pub fn resize_tt(&self, tt_size: usize) {
+		self.tt.resize(tt_size);
 	}
 }
 
@@ -65,6 +73,8 @@ impl SharedData {
 // Search Data
 // =================================================================================================
 pub struct SearchData {
+	/// 0 is the main thread (prints, checks time, picks the move), the rest are Lazy SMP helpers
+	pub thread_id: usize,
 	pub board: Board,
 	pub completed_depth: usize,
 	/// The deepest ply this iteration reached, quiescence included (UCI `seldepth`)
@@ -83,10 +93,15 @@ pub struct SearchData {
 
 impl SearchData {
 	pub fn new(shared: Arc<SharedData>) -> Self {
+		Self::for_thread(shared, 0)
+	}
+
+	pub fn for_thread(shared: Arc<SharedData>, thread_id: usize) -> Self {
 		let board = Board::startpos();
 		let mut nnue = NNUE::new();
 		nnue.reset(&board);
 		Self {
+			thread_id,
 			board,
 			completed_depth: 0,
 			sel_depth: 0,
@@ -152,8 +167,14 @@ impl SearchData {
 		self.board = board.clone();
 	}
 
+	/// Nodes searched by every thread
 	pub fn nodes(&self) -> u64 {
 		self.shared_data.nodes.count()
+	}
+
+	/// Nodes searched by this thread
+	pub fn thread_nodes(&self) -> u64 {
+		self.shared_data.nodes.thread(self.thread_id)
 	}
 
 	pub fn reset_clock(&mut self) {
@@ -206,37 +227,53 @@ impl SearchData {
 }
 
 // =================================================================================================
-// Counter
+// Node Counter
 // =================================================================================================
-pub struct Counter {
-	count: AtomicU64,
+/// One count per search thread, each on its own cache line: a single shared counter would be
+/// fought over by every thread on every node. Only thread `i` writes slot `i`, so a plain
+/// load + store is enough (no locked add). Same as Reckless's `Counter`.
+pub struct NodeCounter {
+	slots: Box<[ThreadNodes]>,
+	/// Slots in use: `count` only sums these (a `go nodes` search checks it every node)
+	threads: AtomicUsize,
 }
 
-impl Counter {
-	pub fn increment(&self) {
-		self.count.fetch_add(1, Ordering::Relaxed);
+#[derive(Default)]
+#[repr(align(64))]
+struct ThreadNodes(AtomicU64);
+
+impl NodeCounter {
+	pub fn new(threads: usize) -> Self {
+		Self {
+			slots: (0..threads.max(1)).map(|_| ThreadNodes::default()).collect(),
+			threads: AtomicUsize::new(1),
+		}
 	}
 
-	pub fn add(&self, val: u64) {
-		self.count.fetch_add(val, Ordering::Relaxed);
+	pub fn set_threads(&self, threads: usize) {
+		self.threads.store(threads.clamp(1, self.slots.len()), Ordering::Relaxed);
 	}
 
+	pub fn increment(&self, thread: usize) {
+		let slot = &self.slots[thread].0;
+		slot.store(slot.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+	}
+
+	pub fn thread(&self, thread: usize) -> u64 {
+		self.slots[thread].0.load(Ordering::Relaxed)
+	}
+
+	/// Every thread's nodes
 	pub fn count(&self) -> u64 {
-		self.count.load(Ordering::Relaxed)
+		let threads = self.threads.load(Ordering::Relaxed);
+		self.slots[..threads].iter().map(|slot| slot.0.load(Ordering::Relaxed)).sum()
 	}
 
 	pub fn reset(&self) {
-		self.count.store(0, Ordering::Relaxed);
+		self.slots.iter().for_each(|slot| slot.0.store(0, Ordering::Relaxed));
 	}
 }
 
-impl Default for Counter {
-	fn default() -> Self {
-		Self {
-			count: AtomicU64::default(),
-		}
-	}
-}
 
 // =================================================================================================
 // LMR
