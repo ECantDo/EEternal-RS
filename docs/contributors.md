@@ -8,7 +8,7 @@ Positions are rounded.
 
 ## EEternalRS datagen
 
-### Iteration 2 (final — 4.35B positions, 2026-10-20)
+### Iteration 2 (4.35B positions, 2026-10-20)
 
 | Contributor   | Positions |
 |---------------|-----------|
