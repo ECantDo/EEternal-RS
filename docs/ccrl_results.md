@@ -8,6 +8,21 @@ them, weighted by their error ([how](elo_calculation.md#computing-the-engine-elo
 Time control: every table on this page is from `60+0.1` games (60 seconds, plus 0.1 seconds per move), 128MB hash.
 [Read more about CCRL Testing](elo_calculation.md#ccrl-testing)
 
+**Fun fact: Stormphrax 3.0.0 is weirdly bad against EEternalRS.** CCRL rates it 3485, but it plays against my engine like
+a ~3300 engine, while Stormphrax 2.0.0 (3476, nearly the same rating) behaves exactly like it should:
+
+| Games (EEternalRS) | vs Stormphrax 2.0.0 | vs Stormphrax 3.0.0 | Stormphrax 3.0.0 plays like |
+|--------------------|---------------------|---------------------|-----------------------------|
+| 0.3.0, CCRL `60+0.1` | 57.0% (3525) | **77.6%** (3701) | ~3316 |
+| 0.3.0, pool `10+0.1` | 65.9% (3590) | **80.5%** (3731) | ~3317 |
+| 0.2.6, CCRL `60+0.1` | - | **67.2%** (3609) | ~3419 |
+
+(Score from EEternalRS's side, with the estimate that opponent alone gives in brackets; "plays like" is the rating
+Stormphrax 3.0.0 would need for that score against the version's pooled rating.) It's still in the pool and the CCRL
+averages, weighted like any other opponent, so it does pull the estimates up a little. Possibly it's my build of it
+(built from source; it benches at ~0.5M nps here vs ~1.6M for 2.0.0, which may just be its bigger net), or it just
+really doesn't like my engine.
+
 ## 0.3.0
 
 Approx CCRL Blitz Elo: **3532 +/- 15**, 1216 games
