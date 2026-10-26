@@ -127,7 +127,7 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 		// report it and go home.
 		if score.abs() >= Score::NONE || search_data.shared_data.stop.load(Ordering::Relaxed) {
 			if Display::DISPLAY {
-				println!("{}", search_data.to_uci_info());
+				crate::outln!("{}", search_data.to_uci_info());
 			}
 			return search_data.root_move.mv;
 		}
@@ -135,7 +135,7 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 		prev_score = score;
 		search_data.completed_depth = root_depth;
 		if Display::DISPLAY {
-			println!("{}", search_data.to_uci_info());
+			crate::outln!("{}", search_data.to_uci_info());
 		}
 		if search_data
 			.time_manager

@@ -1,8 +1,6 @@
-use std::{
-	sync::{Arc, atomic::Ordering},
-	time::Instant,
-};
+use std::sync::{Arc, atomic::Ordering};
 
+use crate::platform::Instant;
 use crate::search::NoOutput;
 use crate::{
 	board::Board,
@@ -88,9 +86,9 @@ pub fn bench<const PRETTY: bool>(args: &[&str]) {
 	let shared_data = Arc::new(shared_data);
 
 	if PRETTY {
-		println!("{}", "-".repeat(50));
-		println!("{:>15} {:>13} {:>15}", "Nodes", "Elapsed", "NPS");
-		println!("{}", "-".repeat(50));
+		crate::outln!("{}", "-".repeat(50));
+		crate::outln!("{:>15} {:>13} {:>15}", "Nodes", "Elapsed", "NPS");
+		crate::outln!("{}", "-".repeat(50));
 	}
 
 	let mut total_nodes: u128 = 0;
@@ -116,7 +114,7 @@ pub fn bench<const PRETTY: bool>(args: &[&str]) {
 		if PRETTY {
 			let ms = now.elapsed().as_millis();
 			let nps = node_count * 1000 / ms.max(1);
-			println!("{index:>3} {:>11} {ms:>12}ms {nps:>15} N/s", node_count);
+			crate::outln!("{index:>3} {:>11} {ms:>12}ms {nps:>15} N/s", node_count);
 		}
 	}
 
@@ -124,10 +122,10 @@ pub fn bench<const PRETTY: bool>(args: &[&str]) {
 	let nps = (total_nodes * 1000) / ms.max(1);
 
 	if PRETTY {
-		println!("{}", "-".repeat(50));
-		println!("{total_nodes:>15} {ms:>12}ms {nps:>15} N/s");
-		println!("{}", "-".repeat(50));
+		crate::outln!("{}", "-".repeat(50));
+		crate::outln!("{total_nodes:>15} {ms:>12}ms {nps:>15} N/s");
+		crate::outln!("{}", "-".repeat(50));
 	} else {
-		println!("Bench: {total_nodes} nodes {nps} nps");
+		crate::outln!("Bench: {total_nodes} nodes {nps} nps");
 	}
 }

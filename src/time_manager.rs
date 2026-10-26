@@ -1,6 +1,7 @@
 use crate::search::search_types::{SearchData, SharedData};
 use crate::params::*;
-use std::time::{Duration, Instant};
+use crate::platform::Instant;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Limits {

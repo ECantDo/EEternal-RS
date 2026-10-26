@@ -1,4 +1,4 @@
-use std::time::Instant;
+use crate::platform::Instant;
 use crate::threads::ThreadPool;
 use crate::{
 	board::{Board, generate_moves::AllMoves},
@@ -23,7 +23,7 @@ use std::{
 /// The `SharedData` for `listen` and `message_loop`: node counts for every thread the pool allows, and
 /// `stop` set, which means "not searching" between searches
 pub fn new_shared() -> Arc<SharedData> {
-	let shared = SharedData::with_threads(ThreadPool::available_threads());
+	let shared = SharedData::with_threads(ThreadPool::max_threads());
 	shared.stop.store(true, Ordering::Relaxed);
 	Arc::new(shared)
 }
@@ -39,7 +39,7 @@ pub fn run_uci() {
 			let line = match line {
 				Ok(l) => l,
 				Err(e) => {
-					eprintln!("Error! {e}");
+					crate::errln!("Error! {e}");
 					break;
 				}
 			};
@@ -55,11 +55,12 @@ pub fn run_uci() {
 }
 
 /// Handles what can't wait for the main loop (`isready`, `stop`, `quit`) and queues the rest for it, like
-/// Reckless's stdin listener. Returns false after `quit`.
+/// Reckless's stdin listener. Natively it's a thread reading stdin; on wasm it's the UCI worker. Returns
+/// false after `quit`.
 pub fn listen(line: &str, shared: &SharedData, tx: &Sender<String>) -> bool {
 	let line = line.trim();
 	match line {
-		"isready" => println!("readyok"),
+		"isready" => crate::outln!("readyok"),
 		"stop" => shared.stop.store(true, Ordering::Relaxed),
 		"quit" => {
 			shared.stop.store(true, Ordering::Relaxed);
@@ -121,27 +122,27 @@ impl Uci {
 
 		match cmd {
 			"uci" => {
-				println!("id name EeternalRS_V{}", env!("CARGO_PKG_VERSION"));
-				println!("id author ECanDo");
-				println!("option name EvalFile type string default <empty>");
-				println!(
+				crate::outln!("id name EeternalRS_V{}", env!("CARGO_PKG_VERSION"));
+				crate::outln!("id author ECanDo");
+				crate::outln!("option name EvalFile type string default <empty>");
+				crate::outln!(
 					"option name Net type combo default {} var big var small",
 					crate::nnue::DEFAULT_NET.name()
 				);
-				println!(
+				crate::outln!(
 					"option name Hash type spin default {} min {} max {}",
 					Settings::DEFAULT_TT_SIZE_MB,
 					Settings::TT_MIN_SIZE,
 					Settings::TT_MAX_SIZE
 				);
-				println!(
+				crate::outln!(
 					"option name Threads type spin default 1 min 1 max {}",
 					ThreadPool::available_threads()
 				);
-				println!("option name UCI_Chess960 type check default false");
-				println!("uciok");
+				crate::outln!("option name UCI_Chess960 type check default false");
+				crate::outln!("uciok");
 			}
-			"isready" => println!("readyok"),
+			"isready" => crate::outln!("readyok"),
 			"ucinewgame" => {
 				self.board = Board::startpos();
 				// Fresh history/killers/PV for a new game.
@@ -152,12 +153,12 @@ impl Uci {
 			"setoption" => self.handle_setoption(rest),
 			"stop" => self.shared_data.stop.store(true, Ordering::Relaxed),
 			"quit" => return false,
-			"d" => println!("{}", self.board),
+			"d" => crate::outln!("{}", self.board),
 			"eval" => {
 				// static NNUE eval of the current position, side to move relative (bullet's checkpoint eval matches it)
 				let mut nnue = crate::nnue::NNUE::new();
 				nnue.reset(&self.board);
-				println!(
+				crate::outln!(
 					"NNUE eval ({} net): {} cp",
 					crate::nnue::active_net().name(),
 					nnue.evaluate(&self.board)
@@ -173,7 +174,7 @@ impl Uci {
 				crate::self_play::run(&args);
 			}
 			_ => {
-				eprintln!("Unknown option {}", line)
+				crate::errln!("Unknown option {}", line)
 			} // ignore anything we don't handle yet (setoption, debug, etc.)
 		}
 		true
@@ -194,7 +195,7 @@ impl Uci {
 			} else {
 				nodes = 0;
 			}
-			println!("Nodes: {} \t | {} ms", nodes, start.elapsed().as_millis());
+			crate::outln!("Nodes: {} \t | {} ms", nodes, start.elapsed().as_millis());
 			self.shared_data.stop.store(true, Ordering::Relaxed);
 			return;
 		}
@@ -211,7 +212,7 @@ impl Uci {
 		self.threads.main_thread().time_manager = TimeManager::new(limits, self.board.full_move_number(), 15);
 
 		let mv = self.threads.execute_searches();
-		println!("bestmove {}", self.board.move_to_uci(mv));
+		crate::outln!("bestmove {}", self.board.move_to_uci(mv));
 		io::stdout().flush().unwrap();
 	}
 
@@ -231,35 +232,35 @@ impl Uci {
 			// GUIs may send the default back, so treat it as "use the embedded net"
 			if value.is_empty() || value == "<empty>" {
 				if crate::nnue::try_init_embedded() {
-					println!("info string Using the embedded NNUE network");
+					crate::outln!("info string Using the embedded NNUE network");
 				}
 				return;
 			}
 			match crate::nnue::init_from_file(value) {
-				Ok(net) => println!(
+				Ok(net) => crate::outln!(
 					"info string Loaded NNUE network from {value} as the {} net",
 					net.name()
 				),
-				Err(e) => eprintln!("info string {e}"),
+				Err(e) => crate::errln!("info string {e}"),
 			}
 		} else if name.eq_ignore_ascii_case("Net") {
 			// big: strongest per node; small: about 1.4x the speed (the default without AVX2)
 			match crate::nnue::NetSize::parse(value) {
 				Some(net) => {
 					crate::nnue::set_net(net);
-					println!("info string Using the {} net", net.name());
+					crate::outln!("info string Using the {} net", net.name());
 				}
-				None => eprintln!("info string Net is big or small, not {value}"),
+				None => crate::errln!("info string Net is big or small, not {value}"),
 			}
 		} else if name.eq_ignore_ascii_case("Hash") {
 			let parsed_value: usize = value.parse().unwrap_or(Settings::DEFAULT_TT_SIZE_MB);
 			if parsed_value < Settings::TT_MIN_SIZE || parsed_value > Settings::TT_MAX_SIZE {
-				eprintln!("Invalid tt size");
+				crate::errln!("Invalid tt size");
 				return;
 			}
 			// No search is running: this loop is the one that would be running it
 			self.shared_data.resize_tt(parsed_value);
-			println!("info string resized TT to {} mb", parsed_value);
+			crate::outln!("info string resized TT to {} mb", parsed_value);
 		} else if name.eq_ignore_ascii_case("UCI_Chess960") {
 			self.chess960 = value.eq_ignore_ascii_case("true");
 			self.board.set_chess960(self.chess960 || self.board.is_chess960());
@@ -267,9 +268,9 @@ impl Uci {
 			match value.parse::<usize>() {
 				Ok(n) if (1..=ThreadPool::available_threads()).contains(&n) => {
 					self.threads.set_count(n);
-					println!("info string Using {n} threads");
+					crate::outln!("info string Using {n} threads");
 				}
-				_ => eprintln!(
+				_ => crate::errln!(
 					"info string Threads is 1 to {}, not {value}",
 					ThreadPool::available_threads()
 				),
@@ -289,7 +290,7 @@ fn handle_position(board: &mut Board, rest: &str, chess960: bool) {
 	} else if let Some(fen) = pos_part.strip_prefix("fen ") {
 		match Board::parse_fen_string(fen.trim()) {
 			Ok(b) => *board = b,
-			Err(e) => eprintln!("bad fen: {e}"),
+			Err(e) => crate::errln!("bad fen: {e}"),
 		}
 	}
 	if chess960 {
@@ -300,7 +301,7 @@ fn handle_position(board: &mut Board, rest: &str, chess960: bool) {
 		for mv_str in moves_str.split_whitespace() {
 			match parse_uci_move(board, mv_str) {
 				Some(move_entry) => board.make_move(move_entry.mv()),
-				None => eprintln!("illegal/unrecognized move: {mv_str}"),
+				None => crate::errln!("illegal/unrecognized move: {mv_str}"),
 			}
 		}
 	}

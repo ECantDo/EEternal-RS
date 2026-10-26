@@ -1,6 +1,10 @@
 //! The search threads, laid out like Reckless's `threadpool.rs` (without the NUMA parts): one persistent
 //! worker per search thread, each fed closures over a rendezvous channel, and searches run as scoped tasks
 //! on them so they can borrow the pool's `SearchData`.
+//!
+//! Natively a worker is a std thread. On wasm std can't start threads, so the page starts Web Workers on the
+//! engine's shared memory and each calls `worker_loop`, which takes the receiving end of a worker channel
+//! from here and runs the same receive loop a native worker does.
 
 use std::sync::{
 	Arc, Condvar, Mutex,
@@ -23,8 +27,8 @@ pub struct ThreadPool {
 }
 
 impl ThreadPool {
-	/// The most threads a search may use (the `Threads` option's max), and how many the node counter has
-	/// room for
+	/// The most threads a search may use (the `Threads` option's max)
+	#[cfg(not(target_arch = "wasm32"))]
 	pub fn available_threads() -> usize {
 		const MINIMUM_THREADS: usize = 512;
 
@@ -32,6 +36,20 @@ impl ThreadPool {
 			Ok(threads) => (4 * threads.get()).max(MINIMUM_THREADS),
 			Err(_) => MINIMUM_THREADS,
 		}
+	}
+
+	/// Each search thread needs a Web Worker of its own, so as many as the page started
+	#[cfg(target_arch = "wasm32")]
+	pub fn available_threads() -> usize {
+		wasm::workers().clamp(1, wasm::MAX_WORKERS)
+	}
+
+	/// How many threads `SharedData`'s node counter needs room for
+	pub fn max_threads() -> usize {
+		#[cfg(not(target_arch = "wasm32"))]
+		return Self::available_threads();
+		#[cfg(target_arch = "wasm32")]
+		return wasm::MAX_WORKERS;
 	}
 
 	pub fn new(shared: Arc<SharedData>) -> Self {
@@ -118,6 +136,7 @@ impl ThreadPool {
 }
 
 pub struct WorkerThread {
+	#[cfg(not(target_arch = "wasm32"))]
 	handle: std::thread::JoinHandle<()>,
 	comms: WorkSender,
 }
@@ -125,6 +144,8 @@ pub struct WorkerThread {
 impl WorkerThread {
 	pub fn join(self) {
 		drop(self.comms); // Drop the sender to signal the worker thread to finish
+		// A Web Worker can't be joined: it goes back to waiting in `worker_loop`
+		#[cfg(not(target_arch = "wasm32"))]
 		self.handle.join().expect("Worker thread panicked");
 	}
 }
@@ -235,10 +256,19 @@ impl<'scope, 'env> ScopeExt<'scope, 'env> for Scope<'scope, 'env> {
 	}
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn make_worker_thread() -> WorkerThread {
 	let (sender, receiver) = make_work_channel();
 	let handle = std::thread::spawn(move || receiver.run());
 	WorkerThread { handle, comms: sender }
+}
+
+/// The next idle Web Worker picks up the receiving end (in `worker_loop`)
+#[cfg(target_arch = "wasm32")]
+fn make_worker_thread() -> WorkerThread {
+	let (sender, receiver) = make_work_channel();
+	wasm::hand_out(receiver);
+	WorkerThread { comms: sender }
 }
 
 fn make_worker_threads(num_threads: usize) -> Vec<WorkerThread> {
@@ -273,4 +303,51 @@ fn make_thread_data(shared: Arc<SharedData>, worker_threads: &[WorkerThread]) ->
 
 		thread_data
 	})
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use wasm::worker_loop;
+
+#[cfg(target_arch = "wasm32")]
+mod wasm {
+	use super::WorkReceiver;
+	use std::collections::VecDeque;
+	use std::sync::atomic::{AtomicUsize, Ordering};
+	use std::sync::{Condvar, Mutex};
+
+	/// Room in the node counter; engine.js never starts more
+	pub const MAX_WORKERS: usize = 256;
+
+	/// Worker channels made by `make_worker_thread` that no Web Worker has taken yet
+	static WAITING: Mutex<VecDeque<WorkReceiver>> = Mutex::new(VecDeque::new());
+	static HANDED_OUT: Condvar = Condvar::new();
+	static WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+	pub fn workers() -> usize {
+		WORKERS.load(Ordering::Relaxed)
+	}
+
+	pub(super) fn hand_out(receiver: WorkReceiver) {
+		WAITING.lock().unwrap().push_back(receiver);
+		HANDED_OUT.notify_one();
+	}
+
+	/// A Web Worker's whole life: be a pool worker whenever the pool needs one. Never returns. `on_ready`
+	/// runs once the worker counts towards `available_threads`.
+	pub fn worker_loop(on_ready: impl FnOnce()) -> ! {
+		WORKERS.fetch_add(1, Ordering::Relaxed);
+		on_ready();
+		loop {
+			let receiver = {
+				let mut waiting = WAITING.lock().unwrap();
+				loop {
+					match waiting.pop_front() {
+						Some(receiver) => break receiver,
+						None => waiting = HANDED_OUT.wait(waiting).unwrap(),
+					}
+				}
+			};
+			receiver.run();
+		}
+	}
 }

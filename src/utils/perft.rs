@@ -1,6 +1,6 @@
 use crate::board::{Board, generate_moves::*};
 
-use std::time::Instant;
+use crate::platform::Instant;
 
 struct PerftInputs {
 	fen: &'static str,
@@ -92,7 +92,7 @@ impl Board {
 }
 
 pub fn perft_test() {
-	println!("=====> Running full perft test");
+	crate::outln!("=====> Running full perft test");
 	let test_start = Instant::now();
 	let mut total: u64 = 0;
 	for test in PERFT_TESTS.iter().chain(PERFT_960_TESTS) {
@@ -107,14 +107,14 @@ pub fn perft_test() {
 		} else {
 			&*format!("[FAIL] {}", test.expected_results[test.depth as usize])
 		};
-		println!(
+		crate::outln!(
 			"Result: {} \t Depth: {} \t Time: {:?} ms \t nps: {} \t {}",
 			result, test.depth, duration, nps, success
 		);
 	}
 	let duration = test_start.elapsed().as_millis();
 	let nps = (total as u128) * 1000 / duration;
-	println!("Total Time: {:?} ms\nTotal nps: {}", duration, nps);
+	crate::outln!("Total Time: {:?} ms\nTotal nps: {}", duration, nps);
 }
 
 /// Chess960 positions (Shredder-FEN castling) from Stockfish's perft with UCI_Chess960, cross-checked against
