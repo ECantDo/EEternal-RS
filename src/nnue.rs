@@ -93,9 +93,9 @@ impl NetSize {
 	}
 }
 
-/// The big net with AVX2, the small one on the scalar path (`target_feature` is a compile-time flag: the release
+/// The big net with SIMD (AVX2, or wasm's simd128), the small one on the scalar path (`target_feature` is a compile-time flag: the release
 /// builds for x86-64-v2 have no AVX2, `target-cpu=native` builds on an AVX2 machine do)
-pub const DEFAULT_NET: NetSize = if cfg!(target_feature = "avx2") {
+pub const DEFAULT_NET: NetSize = if cfg!(any(target_feature = "avx2", target_feature = "simd128")) {
 	NetSize::Big
 } else {
 	NetSize::Small
@@ -293,11 +293,12 @@ fn king_slots(board: &Board) -> [KingSlot; 2] {
 	]
 }
 
-/// Feature add/remove and the output dot-product, with an AVX2 backend
-/// selected at compile time and a portable scalar fallback otherwise. This is
-/// the same split Reckless uses (`mod forward { mod vectorized; mod scalar; }`),
-/// just without the neon/wasm branches - add those the same way if/when you
-/// need them, following the `avx2` module as a template.
+/// Feature add/remove and the output dot-product, with AVX2 and wasm simd128
+/// backends selected at compile time and a portable scalar fallback otherwise.
+/// This is the same split Reckless uses (`mod forward { mod vectorized; mod scalar; }`),
+/// just without a neon branch - add that the same way if/when you need it,
+/// following the `simd128` module (also 128-bit) as a template.
+
 ///
 /// AVX2 only activates if the crate is actually *compiled* with it enabled -
 /// `cfg(target_feature = "avx2")` reflects compile flags, not the host CPU.
@@ -355,7 +356,9 @@ mod forward {
 		unsafe {
 			#[cfg(target_feature = "avx2")]
 			avx2::rows::<H>(cache, cache, out, params, add, sub);
-			#[cfg(not(target_feature = "avx2"))]
+			#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+			simd128::rows::<H>(cache, cache, out, params, add, sub);
+			#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
 			scalar::rows::<H>(cache, cache, out, params, add, sub);
 		}
 	}
@@ -373,7 +376,9 @@ mod forward {
 		unsafe {
 			#[cfg(target_feature = "avx2")]
 			avx2::rows::<H>(input.as_ptr(), out, out, params, add, sub);
-			#[cfg(not(target_feature = "avx2"))]
+			#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+			simd128::rows::<H>(input.as_ptr(), out, out, params, add, sub);
+			#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
 			scalar::rows::<H>(input.as_ptr(), out, out, params, add, sub);
 		}
 	}
@@ -397,7 +402,9 @@ mod forward {
 		unsafe {
 			avx2::add_sub(out, input, params, add, sub);
 		}
-		#[cfg(not(target_feature = "avx2"))]
+		#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+		simd128::add_sub(out, input, params, add, sub);
+		#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
 		scalar::add_sub(out, input, params, add, sub);
 	}
 
@@ -419,7 +426,9 @@ mod forward {
 		unsafe {
 			avx2::add_sub2(out, input, params, add, sub1, sub2);
 		}
-		#[cfg(not(target_feature = "avx2"))]
+		#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+		simd128::add_sub2(out, input, params, add, sub1, sub2);
+		#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
 		scalar::add_sub2(out, input, params, add, sub1, sub2);
 	}
 
@@ -443,7 +452,9 @@ mod forward {
 		unsafe {
 			avx2::add2_sub2(out, input, params, add1, add2, sub1, sub2);
 		}
-		#[cfg(not(target_feature = "avx2"))]
+		#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+		simd128::add2_sub2(out, input, params, add1, add2, sub1, sub2);
+		#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
 		scalar::add2_sub2(out, input, params, add1, add2, sub1, sub2);
 	}
 
@@ -457,12 +468,18 @@ mod forward {
 		unsafe {
 			avx2::output(acc, stm, params, bucket)
 		}
-		#[cfg(not(target_feature = "avx2"))]
-		scalar::output(acc, stm, params, bucket)
+		#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+		{
+			simd128::output(acc, stm, params, bucket)
+		}
+		#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
+		{
+			scalar::output(acc, stm, params, bucket)
+		}
 	}
 
 	// ---- scalar fallback: portable, relies on LLVM auto-vectorization ----
-	#[cfg(not(target_feature = "avx2"))]
+	#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
 	mod scalar {
 		use super::{Accumulator, NNUEParams};
 		use crate::nnue::{QA, QB, SCALE};
@@ -588,6 +605,179 @@ mod forward {
 			}
 
 			let mut output = sum / QA;
+			output += params.output_bias[bucket] as i32;
+			output *= SCALE;
+			output /= QA * QB;
+
+			output
+		}
+	}
+
+	// ---- wasm SIMD backend: the AVX2 one at half the width (8 lanes); `i32x4_dot_i16x8` is `madd` ----
+	#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+	mod simd128 {
+		use super::{Accumulator, NNUEParams};
+		use crate::nnue::{QA, QB, SCALE};
+		use crate::types::color::Color;
+		use std::arch::wasm32::*;
+
+		unsafe fn load(src: *const i16) -> v128 {
+			unsafe { v128_load(src as *const v128) }
+		}
+
+		unsafe fn store(dst: *mut i16, v: v128) {
+			unsafe { v128_store(dst as *mut v128, v) }
+		}
+
+		/// `out1 = out2 = input + sum(added rows) - sum(removed rows)`, 8 lanes at a time; `input` may be `out1`
+		pub unsafe fn rows<const H: usize>(
+			input: *const i16,
+			out1: *mut i16,
+			out2: *mut i16,
+			params: &NNUEParams<H>,
+			add: &[usize],
+			sub: &[usize],
+		) {
+			let w = &params.input_weights;
+			unsafe {
+				for i in (0..H).step_by(8) {
+					let mut v = load(input.add(i));
+					for &a in add {
+						v = i16x8_add(v, load(w[a].as_ptr().add(i)));
+					}
+					for &s in sub {
+						v = i16x8_sub(v, load(w[s].as_ptr().add(i)));
+					}
+					store(out1.add(i), v);
+					store(out2.add(i), v);
+				}
+			}
+		}
+
+		fn add_sub_half<const H: usize>(out: &mut [i16; H], input: &[i16; H], w_add: &[i16; H], w_sub: &[i16; H]) {
+			for i in (0..H).step_by(8) {
+				unsafe {
+					let acc = load(input.as_ptr().add(i));
+					let add = load(w_add.as_ptr().add(i));
+					let sub = load(w_sub.as_ptr().add(i));
+					store(out.as_mut_ptr().add(i), i16x8_sub(i16x8_add(acc, add), sub));
+				}
+			}
+		}
+
+		fn add_sub2_half<const H: usize>(
+			out: &mut [i16; H],
+			input: &[i16; H],
+			w_add: &[i16; H],
+			w_sub1: &[i16; H],
+			w_sub2: &[i16; H],
+		) {
+			for i in (0..H).step_by(8) {
+				unsafe {
+					let acc = load(input.as_ptr().add(i));
+					let add = load(w_add.as_ptr().add(i));
+					let sub1 = load(w_sub1.as_ptr().add(i));
+					let sub2 = load(w_sub2.as_ptr().add(i));
+					let res = i16x8_sub(i16x8_add(acc, add), i16x8_add(sub1, sub2));
+					store(out.as_mut_ptr().add(i), res);
+				}
+			}
+		}
+
+		fn add2_sub2_half<const H: usize>(
+			out: &mut [i16; H],
+			input: &[i16; H],
+			w_add1: &[i16; H],
+			w_add2: &[i16; H],
+			w_sub1: &[i16; H],
+			w_sub2: &[i16; H],
+		) {
+			for i in (0..H).step_by(8) {
+				unsafe {
+					let acc = load(input.as_ptr().add(i));
+					let add1 = load(w_add1.as_ptr().add(i));
+					let add2 = load(w_add2.as_ptr().add(i));
+					let sub1 = load(w_sub1.as_ptr().add(i));
+					let sub2 = load(w_sub2.as_ptr().add(i));
+					let res = i16x8_sub(i16x8_add(acc, i16x8_add(add1, add2)), i16x8_add(sub1, sub2));
+					store(out.as_mut_ptr().add(i), res);
+				}
+			}
+		}
+
+		// Fused wrappers: each feature is (white index, black index), see `forward::indices`
+		pub fn add_sub<const H: usize>(
+			out: &mut Accumulator<H>,
+			input: &Accumulator<H>,
+			params: &NNUEParams<H>,
+			add: (usize, usize),
+			sub: (usize, usize),
+		) {
+			let w = &params.input_weights;
+			add_sub_half(&mut out.white, &input.white, &w[add.0], &w[sub.0]);
+			add_sub_half(&mut out.black, &input.black, &w[add.1], &w[sub.1]);
+		}
+
+		pub fn add_sub2<const H: usize>(
+			out: &mut Accumulator<H>,
+			input: &Accumulator<H>,
+			params: &NNUEParams<H>,
+			add: (usize, usize),
+			sub1: (usize, usize),
+			sub2: (usize, usize),
+		) {
+			let w = &params.input_weights;
+			add_sub2_half(&mut out.white, &input.white, &w[add.0], &w[sub1.0], &w[sub2.0]);
+			add_sub2_half(&mut out.black, &input.black, &w[add.1], &w[sub1.1], &w[sub2.1]);
+		}
+
+		pub fn add2_sub2<const H: usize>(
+			out: &mut Accumulator<H>,
+			input: &Accumulator<H>,
+			params: &NNUEParams<H>,
+			add1: (usize, usize),
+			add2: (usize, usize),
+			sub1: (usize, usize),
+			sub2: (usize, usize),
+		) {
+			let w = &params.input_weights;
+			add2_sub2_half(&mut out.white, &input.white, &w[add1.0], &w[add2.0], &w[sub1.0], &w[sub2.0]);
+			add2_sub2_half(&mut out.black, &input.black, &w[add1.1], &w[add2.1], &w[sub1.1], &w[sub2.1]);
+		}
+
+		/// `sum(clamp(v)^2 * w)` as `dot(v, v * w)`, same as the AVX2 `screlu_dot` (see there for why `v * w` fits)
+		fn screlu_dot<const H: usize>(acc: &[i16; H], weights: &[i16; H]) -> v128 {
+			let zero = i16x8_splat(0);
+			let qa = i16x8_splat(QA as i16);
+			let mut sum = i32x4_splat(0);
+			for i in (0..H).step_by(8) {
+				let (v, w) = unsafe { (load(acc.as_ptr().add(i)), load(weights.as_ptr().add(i))) };
+				let v = i16x8_min(i16x8_max(v, zero), qa);
+				sum = i32x4_add(sum, i32x4_dot_i16x8(v, i16x8_mul(v, w)));
+			}
+			sum
+		}
+
+		pub fn output<const H: usize>(
+			acc: &Accumulator<H>,
+			stm: Color,
+			params: &NNUEParams<H>,
+			bucket: usize,
+		) -> i32 {
+			let (us, them) = match stm {
+				Color::White => (&acc.white, &acc.black),
+				Color::Black => (&acc.black, &acc.white),
+			};
+
+			let [w0, w1] = &params.output_weights[bucket];
+			let sum = i32x4_add(screlu_dot(us, w0), screlu_dot(them, w1));
+
+			let mut output = i32x4_extract_lane::<0>(sum)
+				+ i32x4_extract_lane::<1>(sum)
+				+ i32x4_extract_lane::<2>(sum)
+				+ i32x4_extract_lane::<3>(sum);
+
+			output /= QA;
 			output += params.output_bias[bucket] as i32;
 			output *= SCALE;
 			output /= QA * QB;
