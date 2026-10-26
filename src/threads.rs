@@ -11,7 +11,7 @@ use std::thread::Scope;
 
 use crate::{
 	search::{
-		PrintOutput, iterative_deepening,
+		NoOutput, PrintOutput, iterative_deepening,
 		search_types::{SearchData, SharedData},
 	},
 	types::moves::Move,
@@ -72,8 +72,10 @@ impl ThreadPool {
 		self.vector = make_thread_data(shared, &self.workers);
 	}
 
-	/// Runs the main thread's search (`vector[0]`, board and time manager already set) on its worker and
-	/// blocks until it's done. Only the main thread searches for now.
+	/// Lazy SMP: every thread runs the same iterative deepening on its own `SearchData` (boards and time
+	/// managers already set), sharing the TT, the stop flag and the node counts. Helpers help only by filling
+	/// the TT; the move played is the main thread's (`vector[0]`). Helpers should have no time limit: they stop
+	/// when the main thread does. Blocks until every thread is done.
 	pub fn execute_searches(&mut self) -> Move {
 		let shared = Arc::clone(&self.vector[0].shared_data);
 		shared.tt.new_search();
@@ -84,8 +86,8 @@ impl ThreadPool {
 		std::thread::scope(|scope| {
 			let mut handlers = Vec::new();
 
-			let (t1, _rest) = self.vector.split_first_mut().unwrap();
-			let (w1, _rest_workers) = self.workers.split_first().unwrap();
+			let (t1, rest) = self.vector.split_first_mut().unwrap();
+			let (w1, rest_workers) = self.workers.split_first().unwrap();
 			let best = &mut best;
 
 			handlers.push(scope.spawn_into(
@@ -96,7 +98,15 @@ impl ThreadPool {
 				w1,
 			));
 
-			// TODO: Lazy SMP: start the helper threads here, `_rest` on `_rest_workers`
+			// Lazy SMP helpers: the same search, silent and with no time limit, helping through the TT
+			for (t, w) in rest.iter_mut().zip(rest_workers) {
+				handlers.push(scope.spawn_into(
+					move || {
+						iterative_deepening::<NoOutput>(t);
+					},
+					w,
+				));
+			}
 
 			for handler in handlers {
 				handler.join();

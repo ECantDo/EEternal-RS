@@ -197,12 +197,14 @@ impl Uci {
 
 		let limits = parse_limits(self.board.side_to_move(), &*parts);
 
-		let main = self.threads.main_thread();
-		main.set_board(&self.board);
-		main.new_search();
+		for search_data in self.threads.vector.iter_mut() {
+			search_data.set_board(&self.board);
+			search_data.new_search();
+			// Only the main thread keeps time: the helpers stop when it does
+			search_data.time_manager = TimeManager::new(Limits::Infinite, 0, 0);
+		}
 		// TODO : Figure out overhead (guessing 15ms)
-		main.time_manager = TimeManager::new(limits, self.board.full_move_number(), 15);
-
+		self.threads.main_thread().time_manager = TimeManager::new(limits, self.board.full_move_number(), 15);
 
 		let mv = self.threads.execute_searches();
 		println!("bestmove {}", mv.to_uci());
