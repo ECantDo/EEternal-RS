@@ -18,10 +18,23 @@ a ~3300 engine, while Stormphrax 2.0.0 (3476, nearly the same rating) behaves ex
 | 0.2.6, CCRL `60+0.1` | - | **67.2%** (3609), 64 games | ~3419 |
 
 (Score from EEternalRS's side, with the estimate that opponent alone gives in brackets; "plays like" is the rating
-Stormphrax 3.0.0 would need for that score against the version's pooled rating.) It's still in the pool and the CCRL
-averages, weighted like any other opponent, so it does pull the estimates up a little. Possibly it's my build of it
-(built from source; it benches at ~0.5M nps here vs ~1.6M for 2.0.0, which may just be its bigger net), or it just
-really doesn't like my engine.
+Stormphrax 3.0.0 would need for that score against the version's pooled rating.)
+
+And it's not just a recent thing. Every `10+0.1` rating pool game against Stormphrax, all versions together
+([elo_results.md](elo_results.md)):
+
+| Opponent | CCRL Elo | Versions | Games | W – L – D (EEternalRS) | Score | Plays like |
+|----------|----------|----------|-------|------------------------|-------|------------|
+| Stormphrax 1.0.0 | 3367 | 18 (0.1.6 to 0.3.0) | 2327 | 1211 – 422 – 694 | 67.0% | **~3253** |
+| Stormphrax 2.0.0 | 3476 | 15 (0.1.9 to 0.3.0) | 1242 | 295 – 514 – 433 | 41.2% | ~3498 |
+| Stormphrax 3.0.0 | 3485 | 15 (0.1.9 to 0.3.0) | 2578 | 1067 – 645 – 866 | 58.2% | **~3363** |
+
+("Plays like" here averages each version's "plays like" number, weighted by its error.) So 3.0.0 consistently plays
+about 120 Elo under its rating, and it turns out 1.0.0 does too, while 2.0.0 is right on (a little over, even).
+
+Both are still in the pool and the CCRL averages, weighted like any other opponent, so they do pull the estimates up a
+little. Possibly it's my builds (all three are built from source; 3.0.0 benches at ~0.5M nps here vs ~1.6M for 2.0.0,
+which may just be its bigger net), or they just really don't like my engine.
 
 ## 0.3.0
 
