@@ -1,0 +1,5 @@
+# Shared-memory threads need std rebuilt with atomics (`-Z build-std`), which is nightly only
+[toolchain]
+channel = "nightly"
+components = ["rust-src"]
+targets = ["wasm32-unknown-unknown"]
