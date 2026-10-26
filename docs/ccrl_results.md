@@ -13,9 +13,9 @@ a ~3300 engine, while Stormphrax 2.0.0 (3476, nearly the same rating) behaves ex
 
 | Games (EEternalRS) | vs Stormphrax 2.0.0 | vs Stormphrax 3.0.0 | Stormphrax 3.0.0 plays like |
 |--------------------|---------------------|---------------------|-----------------------------|
-| 0.3.0, CCRL `60+0.1` | 57.0% (3525) | **77.6%** (3701) | ~3316 |
-| 0.3.0, pool `10+0.1` | 65.9% (3590) | **80.5%** (3731) | ~3317 |
-| 0.2.6, CCRL `60+0.1` | - | **67.2%** (3609) | ~3419 |
+| 0.3.0, CCRL `60+0.1` | 57.0% (3525), 64 games | **77.6%** (3701), 192 games | ~3316 |
+| 0.3.0, pool `10+0.1` | 65.9% (3590), 192 games | **80.5%** (3731), 192 games | ~3317 |
+| 0.2.6, CCRL `60+0.1` | - | **67.2%** (3609), 64 games | ~3419 |
 
 (Score from EEternalRS's side, with the estimate that opponent alone gives in brackets; "plays like" is the rating
 Stormphrax 3.0.0 would need for that score against the version's pooled rating.) It's still in the pool and the CCRL
