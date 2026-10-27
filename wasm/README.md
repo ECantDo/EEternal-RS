@@ -44,6 +44,5 @@ number of workers `Engine.start` made (default `navigator.hardwareConcurrency`).
 | wasm simd128, big net | 3579665 | 777k |
 | wasm simd128, small net | 3374139 | 1.02M |
 
-Only the main thread searches for now (Lazy SMP is still to come, see the TODO in `ThreadPool::execute_searches`),
-so the demo's thread-scaling table shows about 1x until then. With the earlier test version of Lazy SMP it scaled
-to 9.7x nps at 16 threads in the browser.
+Lazy SMP (0.3.1), startpos, 3 s per search, big net: 1 thread 1.53M nps (depth 22), 2 threads 2.94M (1.9x),
+4 threads 5.61M (3.7x), 8 threads 10.2M (6.6x, depth 24), 24 threads 14.2M (9.3x).
