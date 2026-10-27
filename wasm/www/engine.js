@@ -8,7 +8,6 @@
 // runs the UCI main loop, which is busy for whole searches. They share one WebAssembly.Memory, which needs a
 // cross-origin isolated page: serve it with `Cross-Origin-Opener-Policy: same-origin` and
 // `Cross-Origin-Embedder-Policy: require-corp` (see serve.py).
-const WORKER_URL = new URL("./worker.js", import.meta.url);
 const WASM_URL = new URL("./pkg/eeternal_wasm_bg.wasm", import.meta.url);
 
 // Shadow stack per search thread. Nothing guards it on wasm (an overflow silently corrupts the heap), and a
@@ -64,7 +63,8 @@ export class Engine {
 	}
 
 	#spawn() {
-		const worker = new Worker(WORKER_URL, { type: "module" });
+		// Written out in full (not a const) so bundlers like Vite see the worker and bundle it
+		const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
 		worker.addEventListener("message", ({ data }) => {
 			if (data.type !== "line") return;
 			this.onLine(data.line, data.error);
