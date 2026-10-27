@@ -143,7 +143,11 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 		// I want to implement a checkmate search at some point, so IF the score is Mate, switch to
 		// that to try and find a faster mate.
 		// Also works for if there are no legal moves of quitting early.
-		if root_depth >= 6 && search_data.root_move.score.abs() >= Score::MATE_IN_MAX {
+		// Only when there's a clock to save time on (or `go mate`): infinite, depth, nodes and movetime keep searching.
+		if root_depth >= 6
+			&& search_data.root_move.score.abs() >= Score::MATE_IN_MAX
+			&& matches!(search_data.time_manager.limits(), Limits::Fischer(..) | Limits::Cyclic(..) | Limits::Mate(_))
+		{
 			return search_data.root_move.mv;
 		}
 	}
