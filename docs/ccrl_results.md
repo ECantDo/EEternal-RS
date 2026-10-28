@@ -8,14 +8,15 @@ them, weighted by their error ([how](elo_calculation.md#computing-the-engine-elo
 Time control: every table on this page is from `60+0.1` games (60 seconds, plus 0.1 seconds per move), 128MB hash.
 [Read more about CCRL Testing](elo_calculation.md#ccrl-testing)
 
-**Fun fact: Stormphrax 3.0.0 is weirdly bad against EEternalRS.** CCRL rates it 3485, but it plays against my engine like
+**Fun fact: Stormphrax 3.0.0 is weirdly bad against EEternalRS.** CCRL rates it 3485, but it plays against my engine
+like
 a ~3300 engine, while Stormphrax 2.0.0 (3476, nearly the same rating) behaves exactly like it should:
 
-| Games (EEternalRS) | vs Stormphrax 2.0.0 | vs Stormphrax 3.0.0 | Stormphrax 3.0.0 plays like |
-|--------------------|---------------------|---------------------|-----------------------------|
-| 0.3.0, CCRL `60+0.1` | 57.0% (3525), 64 games | **77.6%** (3701), 192 games | ~3316 |
-| 0.3.0, pool `10+0.1` | 65.9% (3590), 192 games | **80.5%** (3731), 192 games | ~3317 |
-| 0.2.6, CCRL `60+0.1` | - | **67.2%** (3609), 64 games | ~3419 |
+| Games (EEternalRS)   | vs Stormphrax 2.0.0     | vs Stormphrax 3.0.0         | Stormphrax 3.0.0 plays like |
+|----------------------|-------------------------|-----------------------------|-----------------------------|
+| 0.3.0, CCRL `60+0.1` | 57.0% (3525), 64 games  | **77.6%** (3701), 192 games | ~3316                       |
+| 0.3.0, pool `10+0.1` | 65.9% (3590), 192 games | **80.5%** (3731), 192 games | ~3317                       |
+| 0.2.6, CCRL `60+0.1` | -                       | **67.2%** (3609), 64 games  | ~3419                       |
 
 (Score from EEternalRS's side, with the estimate that opponent alone gives in brackets; "plays like" is the rating
 Stormphrax 3.0.0 would need for that score against the version's pooled rating.)
@@ -23,94 +24,93 @@ Stormphrax 3.0.0 would need for that score against the version's pooled rating.)
 And it's not just a recent thing. Every `10+0.1` rating pool game against Stormphrax, all versions together
 ([elo_results.md](elo_results.md)):
 
-| Opponent | CCRL Elo | Versions | Games | W – L – D (EEternalRS) | Score | Plays like |
-|----------|----------|----------|-------|------------------------|-------|------------|
-| Stormphrax 1.0.0 | 3367 | 18 (0.1.6 to 0.3.0) | 2327 | 1211 – 422 – 694 | 67.0% | **~3253** |
-| Stormphrax 2.0.0 | 3476 | 15 (0.1.9 to 0.3.0) | 1242 | 295 – 514 – 433 | 41.2% | ~3498 |
-| Stormphrax 3.0.0 | 3485 | 15 (0.1.9 to 0.3.0) | 2578 | 1067 – 645 – 866 | 58.2% | **~3363** |
+| Opponent         | CCRL Elo | Versions            | Games | W – L – D (EEternalRS) | Score | Plays like |
+|------------------|----------|---------------------|-------|------------------------|-------|------------|
+| Stormphrax 1.0.0 | 3367     | 18 (0.1.6 to 0.3.0) | 2327  | 1211 – 422 – 694       | 67.0% | **~3253**  |
+| Stormphrax 2.0.0 | 3476     | 15 (0.1.9 to 0.3.0) | 1242  | 295 – 514 – 433        | 41.2% | ~3498      |
+| Stormphrax 3.0.0 | 3485     | 15 (0.1.9 to 0.3.0) | 2578  | 1067 – 645 – 866       | 58.2% | **~3363**  |
 
 ("Plays like" here averages each version's "plays like" number, weighted by its error.) So 3.0.0 consistently plays
 about 120 Elo under its rating, and it turns out 1.0.0 does too, while 2.0.0 is right on (a little over, even).
 
 Both are still in the pool and the CCRL averages, weighted like any other opponent, so they do pull the estimates up a
-little. Possibly it's my builds (all three are built from source; 3.0.0 benches at ~0.5M nps here vs ~1.6M for 2.0.0,
-which may just be its bigger net), or they just really don't like my engine.
+little. Possibly it's my builds (all three are built from source), **_or they just really don't like my engine_**.
 
 ## 0.3.0
 
 Approx CCRL Blitz Elo: **3532 +/- 15**, 1216 games
 
-| Opponent | CCRL Elo | Games | W | L | D | Score | Estimate |
-|----------|----------|-------|---|---|---|-------|----------|
-| `Reckless 0.6.0` | 3377 | 128 | 52 | 10 | 66 | 66.4% | 3495 +/- 42 |
-| `Stash 37.0` | 3419 | 192 | 83 | 39 | 70 | 61.5% | 3500 +/- 40 |
-| `akimbo 0.7.0` | 3471 | 128 | 43 | 26 | 59 | 56.6% | 3517 +/- 44 |
-| `Stormphrax 2.0.0` | 3476 | 64 | 23 | 14 | 27 | 57.0% | 3525 +/- 66 |
-| `Stormphrax 3.0.0` | 3485 | 192 | 118 | 12 | 62 | 77.6% | 3701 +/- 44 |
-| `Reckless 0.7.0` | 3492 | 192 | 57 | 49 | 86 | 52.1% | 3506 +/- 37 |
-| `Stockfish 10` | 3509 | 192 | 59 | 56 | 77 | 50.8% | 3514 +/- 38 |
-| `Viridithas 9.0.0` | 3511 | 64 | 17 | 13 | 34 | 53.1% | 3533 +/- 59 |
-| `Halogen 12` | 3525 | 64 | 13 | 17 | 34 | 46.9% | 3503 +/- 59 |
+| Opponent           | CCRL Elo | Games | W   | L  | D  | Score | Estimate    |
+|--------------------|----------|-------|-----|----|----|-------|-------------|
+| `Reckless 0.6.0`   | 3377     | 128   | 52  | 10 | 66 | 66.4% | 3495 +/- 42 |
+| `Stash 37.0`       | 3419     | 192   | 83  | 39 | 70 | 61.5% | 3500 +/- 40 |
+| `akimbo 0.7.0`     | 3471     | 128   | 43  | 26 | 59 | 56.6% | 3517 +/- 44 |
+| `Stormphrax 2.0.0` | 3476     | 64    | 23  | 14 | 27 | 57.0% | 3525 +/- 66 |
+| `Stormphrax 3.0.0` | 3485     | 192   | 118 | 12 | 62 | 77.6% | 3701 +/- 44 |
+| `Reckless 0.7.0`   | 3492     | 192   | 57  | 49 | 86 | 52.1% | 3506 +/- 37 |
+| `Stockfish 10`     | 3509     | 192   | 59  | 56 | 77 | 50.8% | 3514 +/- 38 |
+| `Viridithas 9.0.0` | 3511     | 64    | 17  | 13 | 34 | 53.1% | 3533 +/- 59 |
+| `Halogen 12`       | 3525     | 64    | 13  | 17 | 34 | 46.9% | 3503 +/- 59 |
 
 ## 0.2.6
 
 Approx CCRL Blitz Elo: **3544 +/- 15**, 1856 games
 
-| Opponent | CCRL Elo | Games | W | L | D | Score | Estimate |
-|----------|----------|-------|---|---|---|-------|----------|
-| `Wahoo 4.0.0` | 3094 | 320 | 282 | 5 | 33 | 93.3% | 3551 +/- 60 |
-| `Pounce 3.0.0` | 3219 | 320 | 249 | 6 | 65 | 88.0% | 3565 +/- 43 |
-| `StockNemo 5.7.0.0` | 3270 | 320 | 222 | 5 | 93 | 83.9% | 3557 +/- 35 |
-| `Mantissa 3.7.2` | 3311 | 320 | 209 | 17 | 94 | 80.0% | 3552 +/- 35 |
-| `Stash 37.0` | 3419 | 320 | 154 | 63 | 103 | 64.2% | 3521 +/- 32 |
-| `Stormphrax 3.0.0` | 3485 | 64 | 28 | 6 | 30 | 67.2% | 3609 +/- 63 |
-| `Reckless 0.7.0` | 3492 | 64 | 17 | 17 | 30 | 50.0% | 3492 +/- 63 |
-| `Stockfish 10` | 3509 | 64 | 23 | 20 | 21 | 52.3% | 3525 +/- 71 |
-| `Viridithas 9.0.0` | 3511 | 64 | 23 | 22 | 19 | 50.8% | 3516 +/- 72 |
+| Opponent            | CCRL Elo | Games | W   | L  | D   | Score | Estimate    |
+|---------------------|----------|-------|-----|----|-----|-------|-------------|
+| `Wahoo 4.0.0`       | 3094     | 320   | 282 | 5  | 33  | 93.3% | 3551 +/- 60 |
+| `Pounce 3.0.0`      | 3219     | 320   | 249 | 6  | 65  | 88.0% | 3565 +/- 43 |
+| `StockNemo 5.7.0.0` | 3270     | 320   | 222 | 5  | 93  | 83.9% | 3557 +/- 35 |
+| `Mantissa 3.7.2`    | 3311     | 320   | 209 | 17 | 94  | 80.0% | 3552 +/- 35 |
+| `Stash 37.0`        | 3419     | 320   | 154 | 63 | 103 | 64.2% | 3521 +/- 32 |
+| `Stormphrax 3.0.0`  | 3485     | 64    | 28  | 6  | 30  | 67.2% | 3609 +/- 63 |
+| `Reckless 0.7.0`    | 3492     | 64    | 17  | 17 | 30  | 50.0% | 3492 +/- 63 |
+| `Stockfish 10`      | 3509     | 64    | 23  | 20 | 21  | 52.3% | 3525 +/- 71 |
+| `Viridithas 9.0.0`  | 3511     | 64    | 23  | 22 | 19  | 50.8% | 3516 +/- 72 |
 
 ## 0.2.1
 
 Approx CCRL Blitz Elo: **3400 +/- 20**, 799 games
 
-| Opponent | CCRL Elo | Games | W | L | D | Score | Estimate |
-|----------|----------|-------|---|---|---|-------|----------|
-| `Wahoo 4.0.0` | 3094 | 160 | 117 | 6 | 37 | 84.7% | 3391 +/- 57 |
-| `Pounce 3.0.0` | 3219 | 160 | 99 | 10 | 51 | 77.8% | 3437 +/- 48 |
-| `StockNemo 5.7.0.0` | 3270 | 159 | 82 | 13 | 64 | 71.7% | 3431 +/- 43 |
-| `Mantissa 3.7.2` | 3311 | 160 | 58 | 33 | 69 | 57.8% | 3366 +/- 41 |
-| `Stash 37.0` | 3419 | 160 | 45 | 62 | 53 | 44.7% | 3382 +/- 44 |
+| Opponent            | CCRL Elo | Games | W   | L  | D  | Score | Estimate    |
+|---------------------|----------|-------|-----|----|----|-------|-------------|
+| `Wahoo 4.0.0`       | 3094     | 160   | 117 | 6  | 37 | 84.7% | 3391 +/- 57 |
+| `Pounce 3.0.0`      | 3219     | 160   | 99  | 10 | 51 | 77.8% | 3437 +/- 48 |
+| `StockNemo 5.7.0.0` | 3270     | 159   | 82  | 13 | 64 | 71.7% | 3431 +/- 43 |
+| `Mantissa 3.7.2`    | 3311     | 160   | 58  | 33 | 69 | 57.8% | 3366 +/- 41 |
+| `Stash 37.0`        | 3419     | 160   | 45  | 62 | 53 | 44.7% | 3382 +/- 44 |
 
 ## 0.2.0
 
 Approx CCRL Blitz Elo: **3388 +/- 19**, 1000 games
 
-| Opponent | CCRL Elo | Games | W | L | D | Score | Estimate |
-|----------|----------|-------|---|---|---|-------|----------|
-| `Wahoo 4.0.0` | 3094 | 200 | 158 | 5 | 37 | 88.2% | 3444 +/- 57 |
-| `Pounce 3.0.0` | 3219 | 200 | 113 | 20 | 67 | 73.2% | 3394 +/- 41 |
-| `StockNemo 5.7.0.0` | 3270 | 200 | 97 | 26 | 77 | 67.8% | 3399 +/- 39 |
-| `Mantissa 3.7.2` | 3311 | 200 | 76 | 51 | 73 | 56.2% | 3355 +/- 39 |
-| `Stash 37.0` | 3419 | 200 | 57 | 80 | 63 | 44.2% | 3379 +/- 40 |
+| Opponent            | CCRL Elo | Games | W   | L  | D  | Score | Estimate    |
+|---------------------|----------|-------|-----|----|----|-------|-------------|
+| `Wahoo 4.0.0`       | 3094     | 200   | 158 | 5  | 37 | 88.2% | 3444 +/- 57 |
+| `Pounce 3.0.0`      | 3219     | 200   | 113 | 20 | 67 | 73.2% | 3394 +/- 41 |
+| `StockNemo 5.7.0.0` | 3270     | 200   | 97  | 26 | 77 | 67.8% | 3399 +/- 39 |
+| `Mantissa 3.7.2`    | 3311     | 200   | 76  | 51 | 73 | 56.2% | 3355 +/- 39 |
+| `Stash 37.0`        | 3419     | 200   | 57  | 80 | 63 | 44.2% | 3379 +/- 40 |
 
 ## 0.1.13
 
 Approx CCRL Blitz Elo: **3344 +/- 21**, 800 games
 
-| Opponent | CCRL Elo | Games | W | L | D | Score | Estimate |
-|----------|----------|-------|---|---|---|-------|----------|
-| `Wahoo 4.0.0` | 3094 | 160 | 115 | 13 | 32 | 81.9% | 3356 +/- 58 |
-| `Pounce 3.0.0` | 3219 | 160 | 78 | 24 | 58 | 66.9% | 3341 +/- 44 |
-| `StockNemo 5.7.0.0` | 3270 | 160 | 63 | 32 | 65 | 59.7% | 3338 +/- 42 |
-| `Mantissa 3.7.2` | 3311 | 160 | 59 | 44 | 57 | 54.7% | 3344 +/- 44 |
-| `Stash 37.0` | 3419 | 160 | 42 | 75 | 43 | 39.7% | 3346 +/- 47 |
+| Opponent            | CCRL Elo | Games | W   | L  | D  | Score | Estimate    |
+|---------------------|----------|-------|-----|----|----|-------|-------------|
+| `Wahoo 4.0.0`       | 3094     | 160   | 115 | 13 | 32 | 81.9% | 3356 +/- 58 |
+| `Pounce 3.0.0`      | 3219     | 160   | 78  | 24 | 58 | 66.9% | 3341 +/- 44 |
+| `StockNemo 5.7.0.0` | 3270     | 160   | 63  | 32 | 65 | 59.7% | 3338 +/- 42 |
+| `Mantissa 3.7.2`    | 3311     | 160   | 59  | 44 | 57 | 54.7% | 3344 +/- 44 |
+| `Stash 37.0`        | 3419     | 160   | 42  | 75 | 43 | 39.7% | 3346 +/- 47 |
 
 ## 0.1.1
 
 Approx CCRL Blitz Elo: **2943 +/- 18**, 1200 games
 
-| Opponent | CCRL Elo | Games | W | L | D | Score | Estimate |
-|----------|----------|-------|---|---|---|-------|----------|
-| `Reckless 0.4.0` | 2934 | 300 | 103 | 93 | 104 | 51.7% | 2946 +/- 32 |
-| `Stash 24.0` | 2880 | 300 | 126 | 87 | 87 | 56.5% | 2925 +/- 33 |
-| `Boychesser` | 2772 | 300 | 187 | 54 | 59 | 72.2% | 2938 +/- 38 |
-| `Raphael 2.1` | 2739 | 300 | 202 | 29 | 69 | 78.8% | 2967 +/- 39 |
+| Opponent         | CCRL Elo | Games | W   | L  | D   | Score | Estimate    |
+|------------------|----------|-------|-----|----|-----|-------|-------------|
+| `Reckless 0.4.0` | 2934     | 300   | 103 | 93 | 104 | 51.7% | 2946 +/- 32 |
+| `Stash 24.0`     | 2880     | 300   | 126 | 87 | 87  | 56.5% | 2925 +/- 33 |
+| `Boychesser`     | 2772     | 300   | 187 | 54 | 59  | 72.2% | 2938 +/- 38 |
+| `Raphael 2.1`    | 2739     | 300   | 202 | 29 | 69  | 78.8% | 2967 +/- 39 |

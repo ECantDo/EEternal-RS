@@ -7,7 +7,8 @@
 //
 // Two nets, the Stockfish way: a big one and a small one, both baked into the
 // binary, same topology apart from the hidden size:
-//   (768x4hm -> H)x2 -> 8, SCReLU, H = 1024 (big) or 512 (small)
+//   (768x4hm -> H)x2, CReLU + pairwise -> (H -> 16 -> 32 -> 1)x8, SCReLU,
+//   H = 1024 (big) or 512 (small)
 // The big one is stronger per node; the small one is about 1.4x as fast, which
 // should be the better trade without AVX2 (the scalar path), so that's the
 // default there. UCI option `Net` (big | small) overrides it.
@@ -21,7 +22,13 @@
 // that's the one "can't update, must refresh" case: `ensure_accurate` refreshes
 // from the board instead of replaying.
 //
-// Output: 8 buckets by piece count, `(pieces - 2) / 4`.
+// Output: each perspective's accumulator is clamped to 0..QA and its first half
+// multiplied by its second half (pairwise), giving H/2 values per side, stm's
+// first. Those H values feed one of 8 layer stacks (H -> 16 -> 32 -> 1), picked
+// by piece count, `(pieces - 2) / 4`. Everything after the accumulator is ints:
+// layer 1's inputs are bytes 0..127 (127 = 1.0) and its weights i8 x QL1, the
+// hidden activations 0..ONE, and layer 2 and 3's weights i8 x QH. See
+// `forward::output`.
 
 use std::alloc::{Layout, alloc_zeroed, handle_alloc_error};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,10 +38,10 @@ use crate::{
 	board::Board,
 	types::{
 		MAX_PLY, UP_DIR,
+		bitboard::Bitboard,
 		castling::castling_rook_squares,
 		color::Color,
 		moves::Move,
-		bitboard::Bitboard,
 		piece::{Piece, PieceType},
 		square::Square,
 	},
@@ -44,14 +51,26 @@ pub const INPUT_SIZE: usize = 768;
 pub const KING_BUCKETS: usize = 4;
 /// Rows of input weights: one block of 768 per king bucket
 pub const INPUT_ROWS: usize = INPUT_SIZE * KING_BUCKETS;
-pub const OUTPUT_BUCKETS: usize = 8;
+/// Layer stacks, picked by piece count
+pub const STACKS: usize = 8;
+pub const L1: usize = 16;
+pub const L2: usize = 32;
+
 pub const BIG_HIDDEN: usize = 1024;
 pub const SMALL_HIDDEN: usize = 512;
-pub const QA: i32 = 255; // don't go above 255 (i16 squared must stay < 32768 headroom-safe)
-pub const QB: i32 = 64;
+pub const QA: i32 = 255; // pairwise: 255 * 255 >> 9 = 127, the top activation
+/// Layer 1's weight scale (i8): its weights are small, so the trainer clips them to +-0.99, and 0.99 * 128 = 127
+pub const QL1: i32 = 128;
+/// Layer 1's sum for 1.0: inputs are 0..127, weights x QL1
+const L1_ONE: i32 = 127 * QL1;
+/// Layers 2 and 3's weight scale (i8): the trainer clips them to +-1.98, and 1.98 * 64 = 127
+pub const QH: i32 = 64;
+/// 1.0 for the hidden activations and for layer 2 and 3's sums and biases
+const ONE: i32 = 127 * QH;
 pub const SCALE: i32 = 400;
 
-const _: () = assert!(BIG_HIDDEN % 16 == 0 && SMALL_HIDDEN % 16 == 0);
+// pairwise works on 32 values per side at a time, so each half must be a multiple of 32
+const _: () = assert!(BIG_HIDDEN % 64 == 0 && SMALL_HIDDEN % 64 == 0);
 
 /// King bucket by the king's square seen from its own side (black's is `sq ^ 56`), files mirrored to a-d (so g1
 /// counts as b1). Rank 1 corner / center, rank 2, then everything further up. Must match the trainer's KING_BUCKETS_4.
@@ -122,26 +141,75 @@ pub fn active_net() -> NetSize {
 // =====================================================================================================================
 
 /* `repr(C)` pins the field order/padding to match the raw file layout exactly
-(inputWeights, then inputBiases, then outputWeights, then outputBias, all
-i16, no gaps) - required for the straight byte copy in `params_from_bytes`.
-`align(64)` rounds the size up to a multiple of 64, which bullet's padding of
-the saved file matches. The output weights are [bucket][perspective][hidden]:
-the same bytes as the file's [bucket][2 * hidden] rows (stm half first). */
+(input weights and biases i16 x QA, then per stack: l1 weights i8 x QL1 and
+biases i32 x L1_ONE, l2 and l3 weights i8 x QH and biases i32 x ONE, no gaps: every i8 block is a
+multiple of 4 bytes, so the i32s after it need no padding) - required for the
+straight byte copy in `params_from_bytes`. `align(64)` rounds the size up to a
+multiple of 64, which bullet's padding of the saved file matches.
+
+The file has each stack's l1 and l2 weights as [neuron][input]; `params_from_bytes`
+rearranges both in place. l1 to [input / 4][neuron][4] (see `l1_stack`), the
+layout the sparse layer 1 wants: the weights for 4 inputs and all 16 neurons are
+64 bytes in a row. l2 to [input][neuron] (see `l2_stack`), so layer 2 adds each
+input's 32 weights to the 32 sums at once. */
 #[repr(C, align(64))]
 pub struct NNUEParams<const H: usize> {
 	input_weights: [[i16; H]; INPUT_ROWS],
 	input_biases: [i16; H],
-	output_weights: [[[i16; H]; 2]; OUTPUT_BUCKETS],
-	output_bias: [i16; OUTPUT_BUCKETS],
+
+	l1_weights: [[[i8; H]; L1]; STACKS],
+	l1_biases: [[i32; L1]; STACKS],
+
+	l2_weights: [[[i8; L1]; L2]; STACKS],
+	l2_biases: [[i32; L2]; STACKS],
+
+	l3_weights: [[i8; L2]; STACKS],
+	l3_biases: [i32; STACKS],
+}
+
+impl<const H: usize> NNUEParams<H> {
+	/// Stack `stack`'s l1 weights as one flat run of H * 16 bytes, grouped: the weight from input `i` to neuron `j`
+	/// is at `(i / 4) * 64 + j * 4 + i % 4`.
+	fn l1_stack(&self, stack: usize) -> &[i8] {
+		self.l1_weights[stack].as_flattened()
+	}
+
+	/// Stack `stack`'s l2 weights as one flat run of 16 * 32 bytes, transposed: the weight from input `j` to neuron
+	/// `k` is at `j * 32 + k`.
+	fn l2_stack(&self, stack: usize) -> &[i8] {
+		self.l2_weights[stack].as_flattened()
+	}
+
+	/// File order ([neuron][input]) to the orders `l1_stack` and `l2_stack` describe, once at load
+	fn arrange_hidden_weights(&mut self) {
+		for stack in &mut self.l1_weights {
+			let file = *stack;
+			let grouped = stack.as_flattened_mut();
+			for (j, row) in file.iter().enumerate() {
+				for (i, &w) in row.iter().enumerate() {
+					grouped[(i / 4) * (L1 * 4) + j * 4 + i % 4] = w;
+				}
+			}
+		}
+		for stack in &mut self.l2_weights {
+			let file = *stack;
+			let transposed = stack.as_flattened_mut();
+			for (k, row) in file.iter().enumerate() {
+				for (j, &w) in row.iter().enumerate() {
+					transposed[j * L2 + k] = w;
+				}
+			}
+		}
+	}
 }
 
 /// Place the trained networks at these paths (relative to this file); the
 /// `embed-nnue` feature (on by default) bakes them into the binary.
 /// EEternalRS_Datagen/net_check.sh finds them by the `-<hidden>x2` in the name.
 #[cfg(feature = "embed-nnue")]
-const BIG_BYTES: &[u8] = include_bytes!("nnue/768x4hm-1024x2-1-ob8.bin");
+const BIG_BYTES: &[u8] = include_bytes!("nnue/768x4hm-1024x2-16-32-1-s8.bin");
 #[cfg(feature = "embed-nnue")]
-const SMALL_BYTES: &[u8] = include_bytes!("nnue/768x4hm-512x2-1-ob8.bin");
+const SMALL_BYTES: &[u8] = include_bytes!("nnue/768x4hm-512x2-16-32-1-s8.bin");
 
 #[cfg(feature = "embed-nnue")]
 const _: () = assert!(
@@ -169,10 +237,10 @@ fn params_from_bytes<const H: usize>(bytes: &[u8]) -> Result<Arc<NNUEParams<H>>,
 		));
 	}
 
-	// SAFETY: `NNUEParams` is `#[repr(C)]` and made up entirely of `i16`
+	// SAFETY: `NNUEParams` is `#[repr(C)]` and made up entirely of integer
 	// arrays (no niches), so zeroed memory is a valid value and overwriting it
 	// with exactly `size_of::<NNUEParams>()` bytes is well-defined.
-	let params = unsafe {
+	let mut params = unsafe {
 		let layout = Layout::new::<NNUEParams<H>>();
 		let ptr = alloc_zeroed(layout) as *mut NNUEParams<H>;
 		if ptr.is_null() {
@@ -181,6 +249,7 @@ fn params_from_bytes<const H: usize>(bytes: &[u8]) -> Result<Arc<NNUEParams<H>>,
 		std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, expected_len);
 		Box::from_raw(ptr)
 	};
+	params.arrange_hidden_weights();
 	Ok(Arc::from(params))
 }
 
@@ -306,7 +375,7 @@ fn king_slots(board: &Board) -> [KingSlot; 2] {
 /// or a `.cargo/config.toml` `[build] rustflags`) to turn this on; otherwise
 /// you silently get the scalar path even on an AVX2 machine.
 mod forward {
-	use super::{Accumulator, KingSlot, NNUEParams, feature_index};
+	use super::{Accumulator, KingSlot, L1_ONE, L2, NNUEParams, ONE, QH, SCALE, feature_index};
 	use crate::types::{color::Color, piece::Piece, square::Square};
 
 	/// The input row for white's perspective and for black's (colours swapped and
@@ -334,9 +403,16 @@ mod forward {
 	pub(super) fn index(persp: Color, piece: Piece, square: Square, slot: KingSlot) -> usize {
 		let (piece, square) = match persp {
 			Color::White => (piece, square),
-			Color::Black => (Piece::new(!piece.color(), piece.piece_type()), square.flip_rank()),
+			Color::Black => (
+				Piece::new(!piece.color(), piece.piece_type()),
+				square.flip_rank(),
+			),
 		};
-		let square = if slot.flip { square.flip_file() } else { square };
+		let square = if slot.flip {
+			square.flip_file()
+		} else {
+			square
+		};
 		slot.offset + feature_index(piece, square)
 	}
 
@@ -378,7 +454,6 @@ mod forward {
 			scalar::rows::<H>(input.as_ptr(), out, out, params, add, sub);
 		}
 	}
-
 
 	// ---- fused updates: `out = input + added - removed`, in one pass over the accumulator ----
 
@@ -448,26 +523,68 @@ mod forward {
 		scalar::add2_sub2(out, input, params, add1, add2, sub1, sub2);
 	}
 
+	/// The eval for `stm` in centipawns: CReLU + pairwise on both halves, then layer stack `stack`. AVX2 and the
+	/// scalar path each do pairwise and layer 1 their own way, with the same integer maths, so they agree exactly.
 	pub fn output<const H: usize>(
 		acc: &Accumulator<H>,
 		stm: Color,
 		params: &NNUEParams<H>,
-		bucket: usize,
+		stack: usize,
 	) -> i32 {
+		let (us, them) = match stm {
+			Color::White => (&acc.white, &acc.black),
+			Color::Black => (&acc.black, &acc.white),
+		};
+
+		// 0..127 each: x[i] = (clamp(side[i]) * clamp(side[i + H/2]) + 256) >> 9 (rounded), stm's H/2 first
+		let mut x = [0u8; H];
+		let (x_us, x_them) = x.split_at_mut(H / 2);
+
 		#[cfg(target_feature = "avx2")]
-		unsafe {
-			avx2::output(acc, stm, params, bucket)
-		}
+		let l1 = unsafe {
+			avx2::pairwise(us, x_us);
+			avx2::pairwise(them, x_them);
+			avx2::layer1(&x, params.l1_stack(stack), &params.l1_biases[stack])
+		};
 		#[cfg(not(target_feature = "avx2"))]
-		scalar::output(acc, stm, params, bucket)
+		let l1 = {
+			scalar::pairwise(us, x_us);
+			scalar::pairwise(them, x_them);
+			scalar::layer1(&x, params.l1_stack(stack), &params.l1_biases[stack])
+		};
+
+		// Layers 2 and 3 are small (16 x 32 and 32 x 1), plain ints on both paths. Their inputs keep more precision
+		// than layer 1's bytes: activations in units of ONE (0..8128), so a weighted sum is in units of ONE * QH
+		// and dividing by QH brings it back to ONE, where the biases are.
+		// Written as whole-array steps so they vectorize: layer 2 adds each input times its 32 weights to all 32
+		// sums (the weights are stored input-major for this, see `NNUEParams::l2_stack`).
+		let h1 = l1.map(|sum| screlu(sum, L1_ONE));
+		let mut sums = [0i32; L2];
+		for (&h, weights) in h1.iter().zip(params.l2_stack(stack).chunks_exact(L2)) {
+			for (sum, &w) in sums.iter_mut().zip(weights) {
+				*sum += h * w as i32;
+			}
+		}
+		let mut h2 = [0i32; L2];
+		for ((h, &sum), &bias) in h2.iter_mut().zip(&sums).zip(&params.l2_biases[stack]) {
+			*h = screlu(bias + sum / QH, ONE);
+		}
+
+		let sum: i32 = h2.iter().zip(&params.l3_weights[stack]).map(|(&h, &w)| h * w as i32).sum();
+		(params.l3_biases[stack] + sum / QH) * SCALE / ONE
+	}
+
+	/// SCReLU on a layer sum in units of `one` (L1_ONE or ONE): clamp to 0..1 and square, in units of ONE (0..8128)
+	fn screlu(sum: i32, one: i32) -> i32 {
+		let c = sum.clamp(0, one);
+		c * c / (one * one / ONE) // L1_ONE: 16256² / 32512 = 8128, still well inside an i32
 	}
 
 	// ---- scalar fallback: portable, relies on LLVM auto-vectorization ----
 	#[cfg(not(target_feature = "avx2"))]
 	mod scalar {
 		use super::{Accumulator, NNUEParams};
-		use crate::nnue::{QA, QB, SCALE};
-		use crate::types::color::Color;
+		use crate::nnue::{L1, QA};
 
 		/// `out1[i] = out2[i] = input[i] + sum(added rows) - sum(removed rows)`; `input` may be `out1` (in place).
 		pub unsafe fn rows<const H: usize>(
@@ -493,7 +610,6 @@ mod forward {
 				}
 			}
 		}
-
 
 		// Fused updates. Wrapping math like the SIMD versions: an intermediate sum may overflow i16,
 		// the final value is still right.
@@ -566,34 +682,30 @@ mod forward {
 			}
 		}
 
-		pub fn output<const H: usize>(
-			acc: &Accumulator<H>,
-			stm: Color,
-			params: &NNUEParams<H>,
-			bucket: usize,
-		) -> i32 {
-			let (us, them) = match stm {
-				Color::White => (&acc.white, &acc.black),
-				Color::Black => (&acc.black, &acc.white),
-			};
-
-			let [w0, w1] = &params.output_weights[bucket];
-
-			let mut sum: i32 = 0;
-			for i in 0..H {
-				let u = (us[i] as i32).clamp(0, QA);
-				sum += (u * u) * (w0[i] as i32);
-
-				let t = (them[i] as i32).clamp(0, QA);
-				sum += (t * t) * (w1[i] as i32);
+		/// `out[i] = (clamp(side[i]) * clamp(side[i + H/2]) + 256) >> 9` for i < H/2: 0..127, rounded
+		pub fn pairwise<const H: usize>(side: &[i16; H], out: &mut [u8]) {
+			for i in 0..H / 2 {
+				let a = (side[i] as i32).clamp(0, QA);
+				let b = (side[i + H / 2] as i32).clamp(0, QA);
+				out[i] = ((a * b + 256) >> 9) as u8;
 			}
+		}
 
-			let mut output = sum / QA;
-			output += params.output_bias[bucket] as i32;
-			output *= SCALE;
-			output /= QA * QB;
-
-			output
+		/// Layer 1's sums for one stack (biases + weights . x), skipping each group of 4 inputs that's all 0. The
+		/// weights are grouped (see `NNUEParams::l1_stack`): 64 bytes per group, neuron j's 4 at j * 4.
+		pub fn layer1<const H: usize>(x: &[u8; H], weights: &[i8], biases: &[i32; L1]) -> [i32; L1] {
+			let mut sums = *biases;
+			for (xs, ws) in x.chunks_exact(4).zip(weights.chunks_exact(L1 * 4)) {
+				if xs == [0; 4] {
+					continue;
+				}
+				for (j, sum) in sums.iter_mut().enumerate() {
+					for k in 0..4 {
+						*sum += xs[k] as i32 * ws[j * 4 + k] as i32;
+					}
+				}
+			}
+			sums
 		}
 	}
 
@@ -605,8 +717,7 @@ mod forward {
 	#[cfg(target_feature = "avx2")]
 	mod avx2 {
 		use super::{Accumulator, NNUEParams};
-		use crate::nnue::{QA, QB, SCALE};
-		use crate::types::color::Color;
+		use crate::nnue::{BIG_HIDDEN, L1, QA};
 		use std::arch::x86_64::*;
 
 		/// `out1 = out2 = input + sum(added rows) - sum(removed rows)`, 16 lanes at a time: each chunk is loaded once,
@@ -625,10 +736,16 @@ mod forward {
 				for i in (0..H).step_by(16) {
 					let mut v = _mm256_loadu_si256(input.add(i) as *const __m256i);
 					for &a in add {
-						v = _mm256_add_epi16(v, _mm256_loadu_si256(w[a].as_ptr().add(i) as *const __m256i));
+						v = _mm256_add_epi16(
+							v,
+							_mm256_loadu_si256(w[a].as_ptr().add(i) as *const __m256i),
+						);
 					}
 					for &s in sub {
-						v = _mm256_sub_epi16(v, _mm256_loadu_si256(w[s].as_ptr().add(i) as *const __m256i));
+						v = _mm256_sub_epi16(
+							v,
+							_mm256_loadu_si256(w[s].as_ptr().add(i) as *const __m256i),
+						);
 					}
 					_mm256_storeu_si256(out1.add(i) as *mut __m256i, v);
 					_mm256_storeu_si256(out2.add(i) as *mut __m256i, v);
@@ -714,7 +831,6 @@ mod forward {
 			}
 		}
 
-
 		// Fused wrappers: each feature is (white index, black index), see `forward::indices`
 		pub unsafe fn add_sub<const H: usize>(
 			out: &mut Accumulator<H>,
@@ -787,56 +903,96 @@ mod forward {
 			}
 		}
 
-		/// One half's share of the SCReLU dot product, `sum(clamp(v)^2 * w)`, as
-		/// `madd(v, v * w)`. `v * w` fits an i16 because v <= QA = 255 and the
-		/// trainer clips the output weights to |w| <= 1.98 * QB = 126, so this is
-		/// exactly the widen-then-multiply sum, in about half the instructions.
+		/// 16 accumulator values clamped to 0..QA
 		#[target_feature(enable = "avx2")]
-		unsafe fn screlu_dot<const H: usize>(acc: &[i16; H], weights: &[i16; H]) -> __m256i {
-			let zero = _mm256_setzero_si256();
-			let qa = _mm256_set1_epi16(QA as i16);
-			let mut sum = _mm256_setzero_si256();
-			unsafe {
-				for i in (0..H).step_by(16) {
-					let v = _mm256_loadu_si256(acc.as_ptr().add(i) as *const __m256i);
-					let w = _mm256_loadu_si256(weights.as_ptr().add(i) as *const __m256i);
-					let v = _mm256_min_epi16(_mm256_max_epi16(v, zero), qa);
-					let vw = _mm256_mullo_epi16(v, w);
-					sum = _mm256_add_epi32(sum, _mm256_madd_epi16(v, vw));
-				}
-			}
-			sum
+		unsafe fn crelu(p: *const i16) -> __m256i {
+			let v = unsafe { _mm256_loadu_si256(p as *const __m256i) };
+			_mm256_min_epi16(
+				_mm256_max_epi16(v, _mm256_setzero_si256()),
+				_mm256_set1_epi16(QA as i16),
+			)
 		}
 
+		/// 16 accumulator values capped at QA but not at 0: pairwise's second factor. If it's negative the product is
+		/// too (the first factor is >= 0), and packus turns that into 0, the same as clamping it first.
 		#[target_feature(enable = "avx2")]
-		pub unsafe fn output<const H: usize>(
-			acc: &Accumulator<H>,
-			stm: Color,
-			params: &NNUEParams<H>,
-			bucket: usize,
-		) -> i32 {
-			let (us, them) = match stm {
-				Color::White => (&acc.white, &acc.black),
-				Color::Black => (&acc.black, &acc.white),
-			};
+		unsafe fn cap(p: *const i16) -> __m256i {
+			let v = unsafe { _mm256_loadu_si256(p as *const __m256i) };
+			_mm256_min_epi16(v, _mm256_set1_epi16(QA as i16))
+		}
 
-			let [w0, w1] = &params.output_weights[bucket];
-			let sum = unsafe { _mm256_add_epi32(screlu_dot(us, w0), screlu_dot(them, w1)) };
+		/// `out[i] = (clamp(side[i]) * clamp(side[i + H/2]) + 256) >> 9` for i < H/2, 32 at a time. mulhrs is
+		/// `(x * y + 2^14) >> 15`, so with `x = a << 6` (<= 16320, fits an i16) it's exactly that rounded `a * b >> 9`.
+		#[target_feature(enable = "avx2")]
+		pub unsafe fn pairwise<const H: usize>(side: &[i16; H], out: &mut [u8]) {
+			debug_assert_eq!(out.len(), H / 2);
+			let s = side.as_ptr();
+			unsafe {
+				for i in (0..H / 2).step_by(32) {
+					let p0 = _mm256_mulhrs_epi16(
+						_mm256_slli_epi16::<6>(crelu(s.add(i))),
+						cap(s.add(i + H / 2)),
+					);
+					let p1 = _mm256_mulhrs_epi16(
+						_mm256_slli_epi16::<6>(crelu(s.add(i + 16))),
+						cap(s.add(i + 16 + H / 2)),
+					);
+					// packus works per 128-bit lane (p0 0-7, p1 0-7, p0 8-15, p1 8-15); the permute puts them in order
+					let packed =
+						_mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packus_epi16(p0, p1));
+					_mm256_storeu_si256(out.as_mut_ptr().add(i) as *mut __m256i, packed);
+				}
+			}
+		}
 
-			// Horizontal reduction: 8 x i32 lanes -> scalar
-			let lo = _mm256_castsi256_si128(sum);
-			let hi = _mm256_extracti128_si256(sum, 1);
-			let mut s = _mm_add_epi32(lo, hi);
-			s = _mm_add_epi32(s, _mm_srli_si128(s, 8));
-			s = _mm_add_epi32(s, _mm_srli_si128(s, 4));
-			let mut output = _mm_cvtsi128_si32(s);
+		/// Layer 1's sums for one stack (biases + weights . x), over only the groups of 4 inputs that aren't all 0;
+		/// after pairwise, most are. Each group's 4 bytes go to every lane and meet the 64 bytes of weights for
+		/// those 4 inputs and all 16 neurons (see `NNUEParams::l1_stack`): maddubs (u8 x i8, adjacent pairs added
+		/// to i16; x <= 127 so a pair is at most 2 * 127 * 127, no saturation), then madd with 1s adds those
+		/// pairs, leaving each neuron's 4 products summed in its own i32 lane.
+		#[target_feature(enable = "avx2")]
+		pub unsafe fn layer1<const H: usize>(
+			x: &[u8; H],
+			weights: &[i8],
+			biases: &[i32; L1],
+		) -> [i32; L1] {
+			const { assert!(H <= BIG_HIDDEN) };
+			debug_assert_eq!(weights.len(), H * L1);
+			let zero = _mm256_setzero_si256();
+			let ones = _mm256_set1_epi16(1);
+			let mut sums = *biases;
+			unsafe {
+				// The non-zero groups: 8 per 32 bytes. Read as an i32 a group is > 0 exactly when it isn't all 0,
+				// since each byte is <= 127.
+				let mut groups = [0u16; BIG_HIDDEN / 4];
+				let mut count = 0;
+				for c in (0..H).step_by(32) {
+					let v = _mm256_loadu_si256(x.as_ptr().add(c) as *const __m256i);
+					let mut mask =
+						_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v, zero))) as u32;
+					while mask != 0 {
+						*groups.get_unchecked_mut(count) = (c / 4) as u16 + mask.trailing_zeros() as u16;
+						count += 1;
+						mask &= mask - 1;
+					}
+				}
 
-			output /= QA;
-			output += params.output_bias[bucket] as i32;
-			output *= SCALE;
-			output /= QA * QB;
-
-			output
+				let x32 = x.as_ptr() as *const i32;
+				let mut lo = _mm256_loadu_si256(sums.as_ptr() as *const __m256i); // neurons 0-7
+				let mut hi = _mm256_loadu_si256(sums.as_ptr().add(8) as *const __m256i); // 8-15
+				for &g in groups.get_unchecked(..count) {
+					let g = g as usize;
+					let xg = _mm256_set1_epi32(x32.add(g).read_unaligned());
+					let w = weights.as_ptr().add(g * L1 * 4);
+					let w0 = _mm256_loadu_si256(w as *const __m256i);
+					let w1 = _mm256_loadu_si256(w.add(32) as *const __m256i);
+					lo = _mm256_add_epi32(lo, _mm256_madd_epi16(_mm256_maddubs_epi16(xg, w0), ones));
+					hi = _mm256_add_epi32(hi, _mm256_madd_epi16(_mm256_maddubs_epi16(xg, w1), ones));
+				}
+				_mm256_storeu_si256(sums.as_mut_ptr() as *mut __m256i, lo);
+				_mm256_storeu_si256(sums.as_mut_ptr().add(8) as *mut __m256i, hi);
+			}
+			sums
 		}
 	}
 }
@@ -873,10 +1029,20 @@ impl MoveDelta {
 		if mv.is_castling() {
 			let (rook_from, rook_to) = castling_rook_squares(stm, mv.flag());
 			let rook = Piece::new(stm, PieceType::Rook);
-			([(piece, to), (rook, rook_to)], 2, [(piece, from), (rook, rook_from)], 2)
+			(
+				[(piece, to), (rook, rook_to)],
+				2,
+				[(piece, from), (rook, rook_from)],
+				2,
+			)
 		} else if mv.is_en_passant() {
 			let captured_pawn = Piece::new(!stm, PieceType::Pawn);
-			([(piece, to); 2], 1, [(piece, from), (captured_pawn, to.shift(-UP_DIR[stm]))], 2)
+			(
+				[(piece, to); 2],
+				1,
+				[(piece, from), (captured_pawn, to.shift(-UP_DIR[stm]))],
+				2,
+			)
 		} else {
 			let final_piece = if mv.is_promotion() {
 				Piece::new(stm, mv.promotion_piece_type())
@@ -884,7 +1050,12 @@ impl MoveDelta {
 				piece
 			};
 			if mv.is_capture() {
-				([(final_piece, to); 2], 1, [(piece, from), (self.captured, to)], 2)
+				(
+					[(final_piece, to); 2],
+					1,
+					[(piece, from), (self.captured, to)],
+					2,
+				)
 			} else {
 				([(final_piece, to); 2], 1, [(piece, from); 2], 1)
 			}
@@ -938,7 +1109,14 @@ impl<const H: usize> FinnyTable<H> {
 	}
 
 	/// `persp`'s accumulator half for `board`, with its king in `slot`, into `out`.
-	fn refresh(&mut self, params: &Arc<NNUEParams<H>>, board: &Board, persp: Color, slot: KingSlot, out: &mut [i16; H]) {
+	fn refresh(
+		&mut self,
+		params: &Arc<NNUEParams<H>>,
+		board: &Board,
+		persp: Color,
+		slot: KingSlot,
+		out: &mut [i16; H],
+	) {
 		if !self.params.as_ref().is_some_and(|p| Arc::ptr_eq(p, params)) {
 			self.clear(params);
 		}
@@ -1011,8 +1189,20 @@ impl<const H: usize> Network<H> {
 		// Each perspective from its king slot's Finny entry, fixing up only the pieces that changed since
 		let slots = king_slots(board);
 		let entry = &mut self.stack[self.index];
-		self.finny.refresh(&params, board, Color::White, slots[0], &mut entry.accumulator.white);
-		self.finny.refresh(&params, board, Color::Black, slots[1], &mut entry.accumulator.black);
+		self.finny.refresh(
+			&params,
+			board,
+			Color::White,
+			slots[0],
+			&mut entry.accumulator.white,
+		);
+		self.finny.refresh(
+			&params,
+			board,
+			Color::Black,
+			slots[1],
+			&mut entry.accumulator.black,
+		);
 
 		entry.accurate = true;
 		entry.slots = slots;
@@ -1043,9 +1233,9 @@ impl<const H: usize> Network<H> {
 		self.ensure_accurate(&params, board);
 
 		let acc = &self.stack[self.index].accumulator;
-		let output_bucket: usize = (board.occupancies().popcount() - 2) / 4;
+		let stack: usize = (board.occupancies().popcount() - 2) / 4;
 
-		forward::output(acc, board.side_to_move(), &params, output_bucket)
+		forward::output(acc, board.side_to_move(), &params, stack)
 	}
 
 	/// `board` is the position at the current ply. If a king changed slot
@@ -1094,7 +1284,13 @@ impl<const H: usize> Network<H> {
 	/// A king changed slot since `last_accurate`: that perspective's half comes from the Finny table, and the other
 	/// half (if its king didn't move to another slot) is replayed from `last_accurate` in one pass over all the plies'
 	/// changes. The plies in between stay inaccurate and get rebuilt the same way if search comes back to them.
-	fn refresh_sides(&mut self, params: &Arc<NNUEParams<H>>, board: &Board, last_accurate: usize, refresh: [bool; 2]) {
+	fn refresh_sides(
+		&mut self,
+		params: &Arc<NNUEParams<H>>,
+		board: &Board,
+		last_accurate: usize,
+		refresh: [bool; 2],
+	) {
 		let index = self.index;
 		let slots = king_slots(board);
 		let (before, after) = self.stack.split_at_mut(index);
@@ -1321,8 +1517,8 @@ impl Default for NNUE {
 mod tests {
 	use super::{
 		Accumulator, BIG_PARAMS, DEFAULT_NET, KingSlot, MoveDelta, NNUE, NNUEParams, NetSize,
-		Network, QA, QB, SCALE, SMALL_PARAMS, active_net, forward, king_slot, king_slots, set_net,
-		try_init_embedded,
+		L1, L2, Network, QA, QH, QL1, SCALE, SMALL_PARAMS, STACKS, active_net, forward, king_slot, king_slots,
+		set_net, try_init_embedded,
 	};
 	use crate::board::Board;
 	use crate::board::generate_moves::AllMoves;
@@ -1434,7 +1630,10 @@ mod tests {
 	fn forced_net_ignores_set_net() {
 		let _guard = NET_LOCK.lock().unwrap();
 		assert!(try_init_embedded());
-		let board = Board::parse_fen_string("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1").unwrap();
+		let board = Board::parse_fen_string(
+			"r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+		)
+		.unwrap();
 		let eval_with = |global: NetSize, forced: Option<NetSize>| {
 			set_net(global);
 			let mut nnue = NNUE::new();
@@ -1442,7 +1641,10 @@ mod tests {
 			nnue.reset(&board);
 			nnue.evaluate(&board)
 		};
-		let (big, small) = (eval_with(NetSize::Big, None), eval_with(NetSize::Small, None));
+		let (big, small) = (
+			eval_with(NetSize::Big, None),
+			eval_with(NetSize::Small, None),
+		);
 		assert_ne!(big, small, "the two nets should disagree on this position");
 		assert_eq!(eval_with(NetSize::Small, Some(NetSize::Big)), big);
 		assert_eq!(eval_with(NetSize::Big, Some(NetSize::Small)), small);
@@ -1564,39 +1766,59 @@ mod tests {
 		assert_eq!(bucket(Color::Black, 6), 3); // g1 = g8 from black's side
 	}
 
-	/// The (possibly SIMD) output matches a plain wide-integer version of the same formula.
+	/// The (possibly SIMD, zero-skipping) output matches a plain wide-integer version of the same maths over every
+	/// input, including positions where many inputs are 0 (few pieces) and none skipped.
 	#[test]
 	fn output_matches_reference() {
 		fn reference<const H: usize>(
 			acc: &Accumulator<H>,
 			stm: Color,
 			p: &NNUEParams<H>,
-			bucket: usize,
+			stack: usize,
 		) -> i32 {
 			let (us, them) = match stm {
 				Color::White => (&acc.white, &acc.black),
 				Color::Black => (&acc.black, &acc.white),
 			};
-			let mut sum: i64 = 0;
-			for i in 0..H {
-				let u = (us[i] as i64).clamp(0, QA as i64);
-				let t = (them[i] as i64).clamp(0, QA as i64);
-				sum += u * u * p.output_weights[bucket][0][i] as i64;
-				sum += t * t * p.output_weights[bucket][1][i] as i64;
+			let mut x = vec![0i64; H];
+			for (side, half) in [us, them].into_iter().zip([0, H / 2]) {
+				for i in 0..H / 2 {
+					let a = (side[i] as i64).clamp(0, QA as i64);
+					let b = (side[i + H / 2] as i64).clamp(0, QA as i64);
+					x[half + i] = (a * b + 256) / 512;
+				}
 			}
-			(((sum / QA as i64) as i32 + p.output_bias[bucket] as i32) * SCALE) / (QA * QB)
+			let (one, l1_one) = ((127 * QH) as i64, (127 * QL1) as i64);
+			let screlu = |v: i64, o: i64| v.clamp(0, o).pow(2) / (o * o / one);
+			let w1 = p.l1_stack(stack);
+			let h1: Vec<i64> = (0..L1)
+				.map(|j| {
+					let dot: i64 = (0..H).map(|i| x[i] * w1[(i / 4) * L1 * 4 + j * 4 + i % 4] as i64).sum();
+					screlu(p.l1_biases[stack][j] as i64 + dot, l1_one)
+				})
+				.collect();
+			let h2: Vec<i64> = (0..L2)
+				.map(|k| {
+					let w2 = p.l2_stack(stack);
+					let dot: i64 = (0..L1).map(|j| h1[j] * w2[j * L2 + k] as i64).sum();
+					screlu(p.l2_biases[stack][k] as i64 + dot / QH as i64, one)
+				})
+				.collect();
+			let out: i64 = p.l3_biases[stack] as i64
+				+ (0..L2).map(|k| h2[k] * p.l3_weights[stack][k] as i64).sum::<i64>() / QH as i64;
+			(out * SCALE as i64 / one) as i32
 		}
 		fn check<const H: usize>(mut net: Network<H>) {
-			for fen in FENS {
+			for fen in FENS.iter().chain(&["8/8/4k3/8/8/3K4/8/8 w - - 0 1", "8/5k2/8/3q4/8/2K5/8/7R b - - 0 1"]) {
 				let board = Board::parse_fen_string(fen).unwrap();
 				net.reset(&board);
 				let params = net.parameters.clone().unwrap();
 				let acc = net.stack[0].accumulator;
-				let bucket = (board.occupancies().popcount() - 2) / 4;
+				let stack = (board.occupancies().popcount() - 2) / 4;
 				for stm in [Color::White, Color::Black] {
 					assert_eq!(
-						forward::output(&acc, stm, &params, bucket),
-						reference(&acc, stm, &params, bucket),
+						forward::output(&acc, stm, &params, stack),
+						reference(&acc, stm, &params, stack),
 						"{fen}"
 					);
 				}
@@ -1605,5 +1827,36 @@ mod tests {
 		assert!(try_init_embedded());
 		check(Network::new(BIG_PARAMS.read().unwrap().clone()));
 		check(Network::new(SMALL_PARAMS.read().unwrap().clone()));
+	}
+
+	/// The load-time rearranging of the l1 and l2 weights: every weight, read straight from the file's
+	/// [stack][neuron][input] bytes, lands where `l1_stack` and `l2_stack` say
+	#[test]
+	fn hidden_weights_rearranged() {
+		fn check<const H: usize>(bytes: &[u8], params: &NNUEParams<H>) {
+			let start = std::mem::offset_of!(NNUEParams<H>, l1_weights);
+			for stack in 0..STACKS {
+				let grouped = params.l1_stack(stack);
+				for j in 0..L1 {
+					for i in 0..H {
+						let file = bytes[start + (stack * L1 + j) * H + i] as i8;
+						assert_eq!(grouped[(i / 4) * L1 * 4 + j * 4 + i % 4], file, "stack {stack} neuron {j} input {i}");
+					}
+				}
+			}
+			let start = std::mem::offset_of!(NNUEParams<H>, l2_weights);
+			for stack in 0..STACKS {
+				let transposed = params.l2_stack(stack);
+				for k in 0..L2 {
+					for j in 0..L1 {
+						let file = bytes[start + (stack * L2 + k) * L1 + j] as i8;
+						assert_eq!(transposed[j * L2 + k], file, "l2 stack {stack} neuron {k} input {j}");
+					}
+				}
+			}
+		}
+		assert!(try_init_embedded());
+		check(super::BIG_BYTES, &BIG_PARAMS.read().unwrap().clone().unwrap());
+		check(super::SMALL_BYTES, &SMALL_PARAMS.read().unwrap().clone().unwrap());
 	}
 }
