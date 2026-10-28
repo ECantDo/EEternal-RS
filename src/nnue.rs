@@ -25,7 +25,8 @@
 // Output: each perspective's accumulator is clamped to 0..QA and its first half
 // multiplied by its second half (pairwise), giving H/2 values per side, stm's
 // first. Those H values feed one of 8 layer stacks (H -> 16 -> 32 -> 1), picked
-// by piece count, `(pieces - 2) / 4`. Everything after the accumulator is ints:
+// by piece count, `(pieces - 2) / 4`. Layer 1's 16 outputs reach layer 2 twice
+// (dual activation): squared-clamped, then clamped, so layer 2 takes 32. Everything after the accumulator is ints:
 // layer 1's inputs are bytes 0..127 (127 = 1.0) and its weights i8 x QL1, the
 // hidden activations 0..ONE, and layer 2 and 3's weights i8 x QH. See
 // `forward::output`.
@@ -55,6 +56,8 @@ pub const INPUT_ROWS: usize = INPUT_SIZE * KING_BUCKETS;
 pub const STACKS: usize = 8;
 pub const L1: usize = 16;
 pub const L2: usize = 32;
+/// Layer 2's inputs: dual activation, each layer 1 output squared-clamped (SCReLU) and clamped (CReLU), in that order
+pub const L2_IN: usize = 2 * L1;
 
 pub const BIG_HIDDEN: usize = 1024;
 pub const SMALL_HIDDEN: usize = 512;
@@ -160,7 +163,7 @@ pub struct NNUEParams<const H: usize> {
 	l1_weights: [[[i8; H]; L1]; STACKS],
 	l1_biases: [[i32; L1]; STACKS],
 
-	l2_weights: [[[i8; L1]; L2]; STACKS],
+	l2_weights: [[[i8; L2_IN]; L2]; STACKS],
 	l2_biases: [[i32; L2]; STACKS],
 
 	l3_weights: [[i8; L2]; STACKS],
@@ -174,7 +177,7 @@ impl<const H: usize> NNUEParams<H> {
 		self.l1_weights[stack].as_flattened()
 	}
 
-	/// Stack `stack`'s l2 weights as one flat run of 16 * 32 bytes, transposed: the weight from input `j` to neuron
+	/// Stack `stack`'s l2 weights as one flat run of 32 * 32 bytes, transposed: the weight from input `j` to neuron
 	/// `k` is at `j * 32 + k`.
 	fn l2_stack(&self, stack: usize) -> &[i8] {
 		self.l2_weights[stack].as_flattened()
@@ -304,6 +307,128 @@ pub fn init_from_file(path: &str) -> Result<NetSize, String> {
 }
 
 // =====================================================================================================================
+// Neuron permutation (offline, for the sparse layer 1)
+// =====================================================================================================================
+
+/// The UCI `permute <in.bin> <out.bin> <fens.txt>` command: reorders a net file's accumulator neurons so the rarely
+/// active ones sit together, which makes layer 1's all-zero groups of 4 (the ones it skips) more common. Run it on a
+/// trained net before embedding it; `fens.txt` is a sample of positions to count activity on, one FEN per line (from
+/// bullet's `viri_sample_fens`). The eval doesn't change: that's checked before the file is written. Returns a summary.
+pub fn permute_file(input: &str, output: &str, fens_path: &str) -> Result<String, String> {
+	let bytes = std::fs::read(input).map_err(|e| format!("can't read '{input}': {e}"))?;
+	let fens = std::fs::read_to_string(fens_path).map_err(|e| format!("can't read '{fens_path}': {e}"))?;
+	let boards = fens
+		.lines()
+		.map(str::trim)
+		.filter(|l| !l.is_empty())
+		.map(|fen| Board::parse_fen_string(fen).map_err(|e| format!("bad FEN '{fen}': {e}")))
+		.collect::<Result<Vec<_>, _>>()?;
+	if boards.is_empty() {
+		return Err(format!("no positions in '{fens_path}'"));
+	}
+
+	let (permuted, summary) = if bytes.len() == size_of::<NNUEParams<BIG_HIDDEN>>() {
+		permute::<BIG_HIDDEN>(&bytes, &boards)?
+	} else if bytes.len() == size_of::<NNUEParams<SMALL_HIDDEN>>() {
+		permute::<SMALL_HIDDEN>(&bytes, &boards)?
+	} else {
+		return Err(format!("'{input}' is {} bytes, not a big or small net", bytes.len()));
+	};
+	std::fs::write(output, permuted).map_err(|e| format!("can't write '{output}': {e}"))?;
+	Ok(summary)
+}
+
+/// Neuron pair `i` (accumulator values `i` and `i + H/2`) gives a non-zero pairwise input
+fn pair_active<const H: usize>(side: &[i16; H], i: usize) -> bool {
+	let a = (side[i] as i32).clamp(0, QA);
+	let b = (side[i + H / 2] as i32).clamp(0, QA);
+	(a * b + 256) >> 9 > 0
+}
+
+/// Pairs sorted from most to least often active, applied to a copy of the file. Pair `i` is accumulator neurons `i` and
+/// `i + H/2`, and also layer 1's inputs `i` (stm) and `H/2 + i` (the other side), so moving a pair moves an input
+/// weight and bias column in each half and a layer 1 input in each half, all the same way.
+fn permute<const H: usize>(bytes: &[u8], boards: &[Board]) -> Result<(Vec<u8>, String), String> {
+	let params = params_from_bytes::<H>(bytes)?;
+	let mut net = Network::new(Some(params));
+
+	let mut counts = vec![0u64; H / 2];
+	for board in boards {
+		net.reset(board);
+		let acc = &net.stack[net.index].accumulator;
+		for side in [&acc.white, &acc.black] {
+			for (i, count) in counts.iter_mut().enumerate() {
+				*count += pair_active(side, i) as u64;
+			}
+		}
+	}
+	let mut order: Vec<usize> = (0..H / 2).collect();
+	order.sort_by_key(|&i| std::cmp::Reverse(counts[i]));
+
+	// How many groups of 4 layer 1 has to run, before and after
+	let (mut before, mut after) = (0u64, 0u64);
+	for board in boards {
+		net.reset(board);
+		let acc = &net.stack[net.index].accumulator;
+		for side in [&acc.white, &acc.black] {
+			for g in 0..H / 8 {
+				before += (4 * g..4 * g + 4).any(|i| pair_active(side, i)) as u64;
+				after += (4 * g..4 * g + 4).any(|i| pair_active(side, order[i])) as u64;
+			}
+		}
+	}
+
+	// New position n takes old position src(n), within each half
+	let src = |n: usize| {
+		if n < H / 2 {
+			order[n]
+		} else {
+			H / 2 + order[n - H / 2]
+		}
+	};
+	let mut out = bytes.to_vec();
+	let accumulator_rows = std::mem::offset_of!(NNUEParams<H>, input_weights);
+	for row in 0..=INPUT_ROWS {
+		// the input biases follow the last row of input weights directly, as one more row of H
+		let start = accumulator_rows + row * H * 2;
+		for n in 0..H {
+			let from = start + src(n) * 2;
+			out[start + n * 2..start + n * 2 + 2].copy_from_slice(&bytes[from..from + 2]);
+		}
+	}
+	let l1_rows = std::mem::offset_of!(NNUEParams<H>, l1_weights);
+	for row in 0..STACKS * L1 {
+		let start = l1_rows + row * H;
+		for n in 0..H {
+			out[start + n] = bytes[start + src(n)];
+		}
+	}
+
+	// The same net, so the same evals
+	let mut permuted = Network::new(Some(params_from_bytes::<H>(&out)?));
+	for (n, board) in boards.iter().enumerate() {
+		net.reset(board);
+		permuted.reset(board);
+		if net.evaluate(board) != permuted.evaluate(board) {
+			return Err(format!("the permuted net evaluates position {} differently, nothing written", n + 1));
+		}
+	}
+
+	let groups = (boards.len() * 2 * H / 8) as f64;
+	let active = counts.iter().sum::<u64>() as f64 / (boards.len() * 2 * H / 2) as f64;
+	Ok((
+		out,
+		format!(
+			"{} positions: {:.1}% of layer 1's inputs non-zero; groups of 4 to run {:.1}% -> {:.1}%; evals unchanged",
+			boards.len(),
+			100.0 * active,
+			100.0 * before as f64 / groups,
+			100.0 * after as f64 / groups
+		),
+	))
+}
+
+// =====================================================================================================================
 // Accumulator
 // =====================================================================================================================
 
@@ -375,7 +500,9 @@ fn king_slots(board: &Board) -> [KingSlot; 2] {
 /// or a `.cargo/config.toml` `[build] rustflags`) to turn this on; otherwise
 /// you silently get the scalar path even on an AVX2 machine.
 mod forward {
-	use super::{Accumulator, KingSlot, L1_ONE, L2, NNUEParams, ONE, QH, SCALE, feature_index};
+	use super::{
+		Accumulator, KingSlot, L1_ONE, L2, L2_IN, NNUEParams, ONE, QH, SCALE, feature_index,
+	};
 	use crate::types::{color::Color, piece::Piece, square::Square};
 
 	/// The input row for white's perspective and for black's (colours swapped and
@@ -558,7 +685,12 @@ mod forward {
 		// and dividing by QH brings it back to ONE, where the biases are.
 		// Written as whole-array steps so they vectorize: layer 2 adds each input times its 32 weights to all 32
 		// sums (the weights are stored input-major for this, see `NNUEParams::l2_stack`).
-		let h1 = l1.map(|sum| screlu(sum, L1_ONE));
+		// Dual activation: SCReLU of each layer 1 output, then its CReLU (in units of ONE: L1_ONE is 2 * ONE)
+		let mut h1 = [0i32; L2_IN];
+		for (j, &sum) in l1.iter().enumerate() {
+			h1[j] = screlu(sum, L1_ONE);
+			h1[L2_IN / 2 + j] = sum.clamp(0, L1_ONE) / (L1_ONE / ONE);
+		}
 		let mut sums = [0i32; L2];
 		for (&h, weights) in h1.iter().zip(params.l2_stack(stack).chunks_exact(L2)) {
 			for (sum, &w) in sums.iter_mut().zip(weights) {
@@ -945,11 +1077,39 @@ mod forward {
 			}
 		}
 
+		/// `acc + ` each i32 lane's 4 u8 x i8 products summed. With VNNI (AVX-VNNI, or AVX-512 VNNI) that's one
+		/// dpbusd; without it, maddubs (adjacent pairs added to i16: x <= 127 so a pair is at most 2 * 127 * 127, no
+		/// saturation) then madd with 1s to add those pairs. The same result either way.
+		#[inline(always)]
+		unsafe fn dot4(acc: __m256i, x: __m256i, w: __m256i) -> __m256i {
+			#[cfg(target_feature = "avxvnni")]
+			unsafe {
+				_mm256_dpbusd_avx_epi32(acc, x, w)
+			}
+			#[cfg(all(
+				not(target_feature = "avxvnni"),
+				target_feature = "avx512vnni",
+				target_feature = "avx512vl"
+			))]
+			unsafe {
+				_mm256_dpbusd_epi32(acc, x, w)
+			}
+			#[cfg(not(any(
+				target_feature = "avxvnni",
+				all(target_feature = "avx512vnni", target_feature = "avx512vl")
+			)))]
+			unsafe {
+				_mm256_add_epi32(
+					acc,
+					_mm256_madd_epi16(_mm256_maddubs_epi16(x, w), _mm256_set1_epi16(1)),
+				)
+			}
+		}
+
 		/// Layer 1's sums for one stack (biases + weights . x), over only the groups of 4 inputs that aren't all 0;
 		/// after pairwise, most are. Each group's 4 bytes go to every lane and meet the 64 bytes of weights for
-		/// those 4 inputs and all 16 neurons (see `NNUEParams::l1_stack`): maddubs (u8 x i8, adjacent pairs added
-		/// to i16; x <= 127 so a pair is at most 2 * 127 * 127, no saturation), then madd with 1s adds those
-		/// pairs, leaving each neuron's 4 products summed in its own i32 lane.
+		/// those 4 inputs and all 16 neurons (see `NNUEParams::l1_stack`), and `dot4` leaves each neuron's 4
+		/// products summed in its own i32 lane.
 		#[target_feature(enable = "avx2")]
 		pub unsafe fn layer1<const H: usize>(
 			x: &[u8; H],
@@ -959,7 +1119,6 @@ mod forward {
 			const { assert!(H <= BIG_HIDDEN) };
 			debug_assert_eq!(weights.len(), H * L1);
 			let zero = _mm256_setzero_si256();
-			let ones = _mm256_set1_epi16(1);
 			let mut sums = *biases;
 			unsafe {
 				// The non-zero groups: 8 per 32 bytes. Read as an i32 a group is > 0 exactly when it isn't all 0,
@@ -986,8 +1145,8 @@ mod forward {
 					let w = weights.as_ptr().add(g * L1 * 4);
 					let w0 = _mm256_loadu_si256(w as *const __m256i);
 					let w1 = _mm256_loadu_si256(w.add(32) as *const __m256i);
-					lo = _mm256_add_epi32(lo, _mm256_madd_epi16(_mm256_maddubs_epi16(xg, w0), ones));
-					hi = _mm256_add_epi32(hi, _mm256_madd_epi16(_mm256_maddubs_epi16(xg, w1), ones));
+					lo = dot4(lo, xg, w0);
+					hi = dot4(hi, xg, w1);
 				}
 				_mm256_storeu_si256(sums.as_mut_ptr() as *mut __m256i, lo);
 				_mm256_storeu_si256(sums.as_mut_ptr().add(8) as *mut __m256i, hi);
@@ -1517,7 +1676,7 @@ impl Default for NNUE {
 mod tests {
 	use super::{
 		Accumulator, BIG_PARAMS, DEFAULT_NET, KingSlot, MoveDelta, NNUE, NNUEParams, NetSize,
-		L1, L2, Network, QA, QH, QL1, SCALE, SMALL_PARAMS, STACKS, active_net, forward, king_slot, king_slots,
+		L1, L2, L2_IN, Network, QA, QH, QL1, SCALE, SMALL_PARAMS, STACKS, active_net, forward, king_slot, king_slots,
 		set_net, try_init_embedded,
 	};
 	use crate::board::Board;
@@ -1791,16 +1950,21 @@ mod tests {
 			let (one, l1_one) = ((127 * QH) as i64, (127 * QL1) as i64);
 			let screlu = |v: i64, o: i64| v.clamp(0, o).pow(2) / (o * o / one);
 			let w1 = p.l1_stack(stack);
-			let h1: Vec<i64> = (0..L1)
+			let l1: Vec<i64> = (0..L1)
 				.map(|j| {
 					let dot: i64 = (0..H).map(|i| x[i] * w1[(i / 4) * L1 * 4 + j * 4 + i % 4] as i64).sum();
-					screlu(p.l1_biases[stack][j] as i64 + dot, l1_one)
+					p.l1_biases[stack][j] as i64 + dot
 				})
+				.collect();
+			let h1: Vec<i64> = l1
+				.iter()
+				.map(|&v| screlu(v, l1_one))
+				.chain(l1.iter().map(|&v| v.clamp(0, l1_one) * one / l1_one))
 				.collect();
 			let h2: Vec<i64> = (0..L2)
 				.map(|k| {
 					let w2 = p.l2_stack(stack);
-					let dot: i64 = (0..L1).map(|j| h1[j] * w2[j * L2 + k] as i64).sum();
+					let dot: i64 = (0..L2_IN).map(|j| h1[j] * w2[j * L2 + k] as i64).sum();
 					screlu(p.l2_biases[stack][k] as i64 + dot / QH as i64, one)
 				})
 				.collect();
@@ -1848,8 +2012,8 @@ mod tests {
 			for stack in 0..STACKS {
 				let transposed = params.l2_stack(stack);
 				for k in 0..L2 {
-					for j in 0..L1 {
-						let file = bytes[start + (stack * L2 + k) * L1 + j] as i8;
+					for j in 0..L2_IN {
+						let file = bytes[start + (stack * L2 + k) * L2_IN + j] as i8;
 						assert_eq!(transposed[j * L2 + k], file, "l2 stack {stack} neuron {k} input {j}");
 					}
 				}
