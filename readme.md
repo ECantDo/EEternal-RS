@@ -85,6 +85,18 @@ Time control: `60+0.1` (60 seconds, plus 0.1 seconds per move), 128MB hash.
 
 ---
 
+## Approx CCRL FRC (Chess960) Elo
+
+The CCRL FRC conditions, scaled to this machine (about twice as fast as their i7-4770K): `40/60` repeating (40 moves
+in 60 seconds, then another 60 seconds for the next 40), 256MB hash, 1 thread, no opening book (random Chess960 start
+positions, each played with both colours), no tablebases.
+
+| Version | Approx Elo | Games | Opponent | Opponent Elo | W / L / D |
+|---------|------------|-------|----------|--------------|-----------|
+| 0.3.1 + Chess960 (cbee836) | **3664 +/- 33** | 256 | Stockfish 10 | 3740 | 49 / 104 / 103 |
+
+---
+
 ## Feature History
 
 | Version Number | Feature(s) Added                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -155,6 +167,7 @@ The following UCI commands are implemented:
 |-------------|---------------|------|-----------|
 | Hash        | 16 (mb)       | spin | 1 to 4096 |
 | Threads     | 1             | spin | 1 to 512* |
+| UCI_Chess960 | false        | check | -        |
 
 \* 4x the machine's threads, at least 512.
 
