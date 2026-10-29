@@ -15,10 +15,17 @@ const WASM_URL = new URL("./pkg/eeternal_wasm_bg.wasm", import.meta.url);
 const SEARCH_STACK = 4 << 20;
 // The engine's node counter has room for this many (threads.rs MAX_WORKERS)
 const MAX_THREADS = 256;
+// The build's own memory (pkg/eeternal_wasm.js: `initial`), for when `maxMemoryMiB` makes the memory here
+const INITIAL_PAGES = 280;
+const PAGE = 64 << 10;
 
 export class Engine {
-	/** Starts the workers. `threads` (default: every core) is the most `setoption name Threads` will allow. */
-	static async start({ threads = navigator.hardwareConcurrency || 4, onLine = () => {} } = {}) {
+	/**
+	 * Starts the workers. `threads` (default: every core) is the most `setoption name Threads` will allow.
+	 * `maxMemoryMiB` lowers the shared memory's ceiling from the build's 1 GiB: browsers reserve all of it up front,
+	 * which phones and iPads refuse. Hash and every thread's stack have to fit under it.
+	 */
+	static async start({ threads = navigator.hardwareConcurrency || 4, maxMemoryMiB = null, onLine = () => {} } = {}) {
 		if (!globalThis.crossOriginIsolated) {
 			throw new Error("SharedArrayBuffer is unavailable: the page needs COOP/COEP headers");
 		}
@@ -26,7 +33,10 @@ export class Engine {
 		const engine = new Engine(onLine);
 
 		const uci = engine.#spawn();
-		const { memory } = await engine.#ready(uci, { role: "uci", module });
+		const ceiling = maxMemoryMiB
+			? new WebAssembly.Memory({ initial: INITIAL_PAGES, maximum: Math.ceil((maxMemoryMiB << 20) / PAGE), shared: true })
+			: undefined;
+		const { memory } = await engine.#ready(uci, { role: "uci", module, memory: ceiling });
 		engine.#uci = uci;
 
 		// The search workers before the main loop: its thread pool takes one straight away

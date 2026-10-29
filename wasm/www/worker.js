@@ -4,7 +4,7 @@ import initWasm, * as wasm from "./pkg/eeternal_wasm.js";
 
 self.onmessage = async ({ data }) => {
 	if (data.role === "uci") {
-		const exports = await initWasm({ module_or_path: data.module });
+		const exports = await initWasm({ module_or_path: data.module, memory: data.memory });
 		wasm.start_uci();
 		self.onmessage = ({ data }) => wasm.command(data);
 		self.postMessage({ type: "ready", memory: exports.memory });
