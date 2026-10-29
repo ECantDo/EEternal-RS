@@ -70,7 +70,9 @@ const L1_ONE: i32 = 127 * QL1;
 pub const QH: i32 = 64;
 /// 1.0 for the hidden activations and for layer 2 and 3's sums and biases
 const ONE: i32 = 127 * QH;
-pub const SCALE: i32 = 400;
+/// Output x SCALE = centipawns. Must match the trainer's SCALE for these nets: 258, what wdl_fit.py fitted to
+/// iteration 3's games (2026-10-28; master's nets use 400)
+pub const SCALE: i32 = 258;
 
 // pairwise works on 32 values per side at a time, so each half must be a multiple of 32
 const _: () = assert!(BIG_HIDDEN % 64 == 0 && SMALL_HIDDEN % 64 == 0);
