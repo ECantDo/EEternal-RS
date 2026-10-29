@@ -40,7 +40,7 @@ use crate::{
 		search_types::{SearchData, SharedData},
 	},
 	time_manager::{Limits, TimeManager},
-	types::{castling::castling_rook_squares, color::Color, moves::Move, score::Score, square::Square},
+	types::{color::Color, moves::Move, score::Score, square::Square},
 };
 
 const STARTPOS: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -113,7 +113,7 @@ pub fn move_to_viri(mv: Move, board: &Board) -> ViriMove {
 	let from = sq(mv.from());
 
 	if mv.is_castling() {
-		let (rook_from, _) = castling_rook_squares(board.side_to_move(), mv.flag());
+		let (rook_from, _) = board.castling_rook_squares(board.side_to_move(), mv.flag());
 		ViriMove::new_with_flags(from, sq(rook_from), MoveFlags::Castle)
 	} else if mv.is_en_passant() {
 		ViriMove::new_with_flags(from, sq(mv.to()), MoveFlags::EnPassant)

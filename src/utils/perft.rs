@@ -95,7 +95,7 @@ pub fn perft_test() {
 	println!("=====> Running full perft test");
 	let test_start = Instant::now();
 	let mut total: u64 = 0;
-	for test in PERFT_TESTS {
+	for test in PERFT_TESTS.iter().chain(PERFT_960_TESTS) {
 		let mut board = Board::parse_fen_string(test.fen).unwrap();
 		let perft_start = Instant::now();
 		let result = board.perft(test.depth as usize);
@@ -115,4 +115,133 @@ pub fn perft_test() {
 	let duration = test_start.elapsed().as_millis();
 	let nps = (total as u128) * 1000 / duration;
 	println!("Total Time: {:?} ms\nTotal nps: {}", duration, nps);
+}
+
+/// Chess960 positions (Shredder-FEN castling) from Stockfish's perft with UCI_Chess960, cross-checked against
+/// python-chess (ChessTester/Chess960/perft960_gen.py makes this table). Start positions, DFRC (white and black from
+/// different start positions), and castling edge cases: king that doesn't move, king landing on its rook's square,
+/// a rook that was shielding the king's destination, king castling toward the rook.
+const PERFT_960_TESTS: &[PerftInputs] = &[
+	// start #0
+	PerftInputs {
+		fen: "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w HFhf - 0 1",
+		expected_results: &[1, 20, 400, 9006, 201143, 4975808],
+		depth: 4,
+	},
+	// start #518
+	PerftInputs {
+		fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w HAha - 0 1",
+		expected_results: &[1, 20, 400, 8902, 197281, 4865609],
+		depth: 4,
+	},
+	// start #959
+	PerftInputs {
+		fen: "rkrnnqbb/pppppppp/8/8/8/8/PPPPPPPP/RKRNNQBB w CAca - 0 1",
+		expected_results: &[1, 20, 400, 9006, 201143, 4973573],
+		depth: 4,
+	},
+	// start #77
+	PerftInputs {
+		fen: "nnrbkqbr/pppppppp/8/8/8/8/PPPPPPPP/NNRBKQBR w HChc - 0 1",
+		expected_results: &[1, 19, 361, 7710, 163799, 3930411],
+		depth: 4,
+	},
+	// start #333
+	PerftInputs {
+		fen: "nrqbkrbn/pppppppp/8/8/8/8/PPPPPPPP/NRQBKRBN w FBfb - 0 1",
+		expected_results: &[1, 18, 324, 6656, 136027, 3156277],
+		depth: 4,
+	},
+	// start #700
+	PerftInputs {
+		fen: "rbqknnbr/pppppppp/8/8/8/8/PPPPPPPP/RBQKNNBR w HAha - 0 1",
+		expected_results: &[1, 20, 400, 8990, 201166, 4986684],
+		depth: 4,
+	},
+	// start #878
+	PerftInputs {
+		fen: "qrkrnbbn/pppppppp/8/8/8/8/PPPPPPPP/QRKRNBBN w DBdb - 0 1",
+		expected_results: &[1, 19, 361, 7746, 165423, 3936044],
+		depth: 4,
+	},
+	// DFRC #123/#456
+	PerftInputs {
+		fen: "rbnnbkqr/pppppppp/8/8/8/8/PPPPPPPP/NQRNBKRB w GCha - 0 1",
+		expected_results: &[1, 20, 400, 8936, 199179, 4908762],
+		depth: 4,
+	},
+	// DFRC #900/#12
+	PerftInputs {
+		fen: "qbnnrkbr/pppppppp/8/8/8/8/PPPPPPPP/RBBKQRNN w FAhe - 0 1",
+		expected_results: &[1, 19, 380, 8118, 180643, 4326468],
+		depth: 4,
+	},
+	// king stays put
+	PerftInputs {
+		fen: "1r4kr/pppppppp/8/8/8/8/PPPPPPPP/1R4KR w HBhb - 0 1",
+		expected_results: &[1, 24, 576, 13518, 317204, 7340371],
+		depth: 4,
+	},
+	// king onto rook square
+	PerftInputs {
+		fen: "rr3k2/8/8/8/8/8/8/RR3KR1 w GBb - 0 1",
+		expected_results: &[1, 31, 535, 16610, 352889, 11158553],
+		depth: 4,
+	},
+	// rook was the shield
+	PerftInputs {
+		fen: "4k3/8/8/8/8/8/8/rR1K3R w HB - 0 1",
+		expected_results: &[1, 18, 201, 4683, 67994, 1720584],
+		depth: 4,
+	},
+	// king moves right
+	PerftInputs {
+		fen: "r1k4r/8/8/8/8/8/8/RK5R w HAha - 0 1",
+		expected_results: &[1, 24, 498, 11516, 257253, 6079361],
+		depth: 4,
+	},
+	// queenside, king stays
+	PerftInputs {
+		fen: "r1k4r/8/8/8/8/8/8/R1K4R w HAha - 0 1",
+		expected_results: &[1, 26, 570, 13776, 313736, 7571396],
+		depth: 4,
+	},
+	// rooks beside king
+	PerftInputs {
+		fen: "3rkr2/pppppppp/8/8/8/8/PPPPPPPP/3RKR2 w FDfd - 0 1",
+		expected_results: &[1, 23, 529, 12012, 272716, 6150251],
+		depth: 4,
+	},
+	// midgame
+	PerftInputs {
+		fen: "1rqbkrbn/1ppppp1p/1n6/p1N3p1/8/2P4P/PP1PPPP1/1RQBKRBN w FBfb - 0 9",
+		expected_results: &[1, 29, 502, 14569, 287739, 8652810],
+		depth: 4,
+	},
+	// midgame 2
+	PerftInputs {
+		fen: "rbbqn1kr/pp2p1pp/6n1/2pp1p2/2P4P/P7/BP1PPPP1/R1BQNNKR w HAha - 0 9",
+		expected_results: &[1, 27, 916, 25798, 890435, 26302461],
+		depth: 4,
+	},
+];
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn perft_960() {
+		for test in PERFT_960_TESTS {
+			let mut board = Board::parse_fen_string(test.fen).unwrap();
+			for depth in 1..=test.depth as usize {
+				assert_eq!(
+					board.perft_bulk(depth),
+					test.expected_results[depth],
+					"{} at depth {depth}",
+					test.fen
+				);
+			}
+		}
+	}
 }

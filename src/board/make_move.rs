@@ -8,7 +8,6 @@ use crate::{
 	types::{
 		UP_DIR,
 		bitboard::Bitboard,
-		castling::{CASTLING_RIGHTS, castling_rook_squares},
 		color::Color,
 		moves::{Move, MoveFlag},
 		piece::{Piece, PieceType},
@@ -77,10 +76,11 @@ impl Board {
 		self.board_state.captured = Piece::None;
 
 		if mv.is_castling() {
-			let (rook_from, rook_to) = castling_rook_squares(stm, mv.flag());
+			// Both off before either goes back: in Chess960 the king can land on its rook's square (king f1, rook g1)
+			let (rook_from, rook_to) = self.castling_rook_squares(stm, mv.flag());
 			self.remove_piece(from);
-			self.add_piece(my_piece, to);
 			let rook = self.remove_piece(rook_from);
+			self.add_piece(my_piece, to);
 			self.add_piece(rook, rook_to);
 		} else if mv.is_en_passant() {
 			self.remove_piece(from);
@@ -115,8 +115,7 @@ impl Board {
 		self.board_state
 			.hash_keys
 			.toggle_castling(self.board_state.castling);
-		self.board_state.castling.raw &=
-			CASTLING_RIGHTS[from as usize] & CASTLING_RIGHTS[to as usize];
+		self.board_state.castling.raw &= self.castling_mask[from as usize] & self.castling_mask[to as usize];
 		self.board_state
 			.hash_keys
 			.toggle_castling(self.board_state.castling);
@@ -150,7 +149,7 @@ impl Board {
 		let to = mv.to();
 
 		if mv.is_castling() {
-			let (rook_from, rook_to) = castling_rook_squares(stm, mv.flag());
+			let (rook_from, rook_to) = self.castling_rook_squares(stm, mv.flag());
 			let king = self.remove_piece(to);
 			let rook = self.remove_piece(rook_to);
 			self.add_piece(king, from);
@@ -212,7 +211,7 @@ impl Board {
 		// Update rooks if castling
 		if mv.is_castling() {
 			mark(self, moved_piece.color(), PieceType::Rook);
-			let rook_squares = castling_rook_squares(moved_piece.color(), mv.flag());
+			let rook_squares = self.castling_rook_squares(moved_piece.color(), mv.flag());
 			affected_squares[2] = rook_squares.0;
 			affected_squares[3] = rook_squares.1;
 		} else {

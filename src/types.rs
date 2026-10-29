@@ -8,6 +8,7 @@ pub mod piece;
 pub mod score;
 pub mod square;
 pub mod tt;
+pub mod variant;
 pub mod zobrist;
 
 // Likely needs to be changed, just some value for now

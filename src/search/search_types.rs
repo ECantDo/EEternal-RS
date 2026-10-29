@@ -217,9 +217,9 @@ impl SearchData {
 
 		uci_out.push_str(&format!("hashfull {} ", self.shared_data.tt.hashfull()));
 
-		uci_out.push_str(&format!("pv {}", self.root_move.mv.to_uci()));
+		uci_out.push_str(&format!("pv {}", self.board.move_to_uci(self.root_move.mv)));
 		for mv in self.root_move.pv.line() {
-			uci_out.push_str(&format!(" {}", mv.to_uci()));
+			uci_out.push_str(&format!(" {}", self.board.move_to_uci(*mv)));
 		}
 
 		uci_out

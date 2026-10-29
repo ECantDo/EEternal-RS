@@ -5,8 +5,10 @@ mod make_move;
 pub mod parse;
 
 use crate::types::{
+	Rank,
 	bitboard::Bitboard,
-	castling::Castling,
+	castling::{Castling, CastlingDirections, STANDARD_CASTLING_MASK, STANDARD_CASTLING_ROOKS},
+	moves::{Move, MoveFlag},
 	color::Color,
 	hash_keys::HashKeys,
 	piece::{Piece, PieceType},
@@ -38,6 +40,12 @@ pub struct Board {
 
 	board_state: BoardState,
 	board_state_stack: Vec<BoardState>,
+
+	// Castling setup, fixed for the game (set when parsing the FEN): which rooks the 4 rights bits mean, and the
+	// rights lost by moving from or to each square. Standard chess unless it's Chess960.
+	chess960: bool,
+	castling_rooks: [[Square; 2]; Color::NUM], // [color][kingside, queenside]
+	castling_mask: [u8; Square::NUM],
 
 	half_move_number: usize, // Number of moves in game;  & 1 to get turn
 }
@@ -79,6 +87,39 @@ impl Board {
 
 	pub fn occupancies(&self) -> Bitboard {
 		self.color_bitboards[Color::White] | self.color_bitboards[Color::Black]
+	}
+
+	/// Whether castling follows the Chess960 rules (see `types::variant`): set by the FEN (a king or castling rook
+	/// off its standard square, or Shredder-FEN rook files) or by UCI_Chess960. Also decides how castles print.
+	pub const fn is_chess960(&self) -> bool {
+		self.chess960
+	}
+
+	pub fn set_chess960(&mut self, chess960: bool) {
+		self.chess960 = chess960;
+	}
+
+	/// The castling rook's starting square for these rights (whether or not they're still held)
+	pub const fn castling_rook(&self, kind: CastlingDirections) -> Square {
+		self.castling_rooks[(kind as u8 >= CastlingDirections::BlackKingside as u8) as usize][kind.side()]
+	}
+
+	/// Where the castling rook starts and ends up for `color` castling with `flag`
+	pub const fn castling_rook_squares(&self, color: Color, flag: MoveFlag) -> (Square, Square) {
+		let kind = CastlingDirections::new(color, flag);
+		(self.castling_rook(kind), kind.rook_square())
+	}
+
+	/// A move in UCI notation: castles are the king's move (e1g1) in standard chess and king takes its own rook
+	/// (e1h1) in Chess960. Any position of the same game works (the castling rooks don't change).
+	pub fn move_to_uci(&self, mv: Move) -> String {
+		if self.chess960 && mv.is_castling() {
+			let color = if mv.from().get_rank() == Rank::R1 { Color::White } else { Color::Black };
+			let (rook, _) = self.castling_rook_squares(color, mv.flag());
+			format!("{}{}", mv.from(), rook)
+		} else {
+			mv.to_uci()
+		}
 	}
 
 	pub const fn full_move_number(&self) -> usize {
@@ -242,6 +283,10 @@ impl Default for Board {
 			board_state_stack: Vec::with_capacity(2048),
 
 			half_move_number: 0,
+
+			chess960: false,
+			castling_rooks: STANDARD_CASTLING_ROOKS,
+			castling_mask: STANDARD_CASTLING_MASK,
 
 			piece_squares: [Piece::None; Square::NUM],
 			color_bitboards: [Bitboard::default(); Color::NUM],

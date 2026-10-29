@@ -31,7 +31,6 @@ use crate::{
 	board::Board,
 	types::{
 		MAX_PLY, UP_DIR,
-		castling::castling_rook_squares,
 		color::Color,
 		moves::Move,
 		bitboard::Bitboard,
@@ -854,9 +853,23 @@ struct MoveDelta {
 	mv: Move,
 	piece: Piece,
 	captured: Piece,
+	/// A castle's rook (from, to): in Chess960 where it starts comes from the board
+	rook: (Square, Square),
 }
 
 impl MoveDelta {
+	/// `mv` about to be played on `board` (the position before it)
+	fn new(mv: Move, board: &Board) -> Self {
+		let piece = board.get_piece_on_square(mv.from());
+		if mv.is_castling() {
+			let rook = board.castling_rook_squares(piece.color(), mv.flag());
+			// `to` can be the castling rook's square in Chess960: nothing's captured
+			Self { mv, piece, captured: Piece::None, rook }
+		} else {
+			Self { mv, piece, captured: board.get_piece_on_square(mv.to()), rook: (Square::None, Square::None) }
+		}
+	}
+
 	/// A king moving across the d/e line (mirroring) or into another king
 	/// bucket changes every feature of its perspective.
 	fn needs_refresh(self) -> bool {
@@ -871,7 +884,7 @@ impl MoveDelta {
 		let (mv, piece) = (self.mv, self.piece);
 		let (from, to, stm) = (mv.from(), mv.to(), piece.color());
 		if mv.is_castling() {
-			let (rook_from, rook_to) = castling_rook_squares(stm, mv.flag());
+			let (rook_from, rook_to) = self.rook;
 			let rook = Piece::new(stm, PieceType::Rook);
 			([(piece, to), (rook, rook_to)], 2, [(piece, from), (rook, rook_from)], 2)
 		} else if mv.is_en_passant() {
@@ -1163,7 +1176,7 @@ impl<const H: usize> Network<H> {
 		let stm = piece.color();
 
 		if mv.is_castling() {
-			let (rook_from, rook_to) = castling_rook_squares(stm, mv.flag());
+			let (rook_from, rook_to) = delta.rook;
 			let rook = Piece::new(stm, PieceType::Rook);
 
 			forward::add2_sub2(
@@ -1278,11 +1291,7 @@ impl NNUE {
 	/// its *pre-move* state, immediately before `board.make_move(mv)`. Does no
 	/// accumulator work - just stashes what's needed to replay it later.
 	pub fn push(&mut self, mv: Move, board: &Board) {
-		let delta = MoveDelta {
-			mv,
-			piece: board.get_piece_on_square(mv.from()),
-			captured: board.get_piece_on_square(mv.to()),
-		};
+		let delta = MoveDelta::new(mv, board);
 		if self.use_small {
 			self.small.push(delta);
 		} else {
@@ -1395,11 +1404,7 @@ mod tests {
 						net.pop();
 					} else if !moves.is_empty() {
 						let mv = moves.get(next(&mut seed) as usize % moves.len()).mv();
-						let delta = MoveDelta {
-							mv,
-							piece: board.get_piece_on_square(mv.from()),
-							captured: board.get_piece_on_square(mv.to()),
-						};
+						let delta = MoveDelta::new(mv, &board);
 						refreshes += delta.needs_refresh() as usize;
 						net.push(delta);
 						board.make_move(mv);

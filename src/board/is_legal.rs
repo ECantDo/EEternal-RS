@@ -25,11 +25,22 @@ impl Board {
 
 		let from = mv.from();
 		let to = mv.to();
+		let stm = self.side_to_move();
+
+		// Before the from/to checks: in Chess960 the king can stay put (king g1 castling kingside) or land on its rook
+		if mv.is_castling() {
+			if self.get_piece_on_square(from) != Piece::new(stm, PieceType::King) {
+				return false;
+			}
+			let mut ml = MoveList::new();
+			self.collect_castling(&mut ml);
+			return (&ml).into_iter().any(|entry| entry.mv() == mv);
+		}
+
 		if from == to {
 			return false; // Also rejects Move::NONE
 		}
 
-		let stm = self.side_to_move();
 		let piece = self.get_piece_on_square(from);
 		if piece == Piece::None || piece.color() != stm {
 			return false;
@@ -42,15 +53,6 @@ impl Board {
 		let occ = self.occupancies();
 		let enemy = self.get_color(!stm);
 		let flag = mv.flag();
-
-		if mv.is_castling() {
-			if pt != PieceType::King {
-				return false;
-			}
-			let mut ml = MoveList::new();
-			self.collect_castling(&mut ml);
-			return (&ml).into_iter().any(|entry| entry.mv() == mv);
-		}
 
 		if pt == PieceType::Pawn {
 			if flag == MoveFlag::EnPassant {

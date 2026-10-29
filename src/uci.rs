@@ -94,6 +94,8 @@ pub fn message_loop(shared: Arc<SharedData>, rx: Receiver<String>) {
 
 struct Uci {
 	board: Board,
+	/// UCI_Chess960: castles print as king takes own rook (a 960 FEN switches the board to it anyway)
+	chess960: bool,
 	shared_data: Arc<SharedData>,
 	threads: ThreadPool,
 }
@@ -102,6 +104,7 @@ impl Uci {
 	fn new(shared_data: Arc<SharedData>) -> Self {
 		Self {
 			board: Board::startpos(),
+			chess960: false,
 			threads: ThreadPool::new(Arc::clone(&shared_data)),
 			shared_data,
 		}
@@ -135,6 +138,7 @@ impl Uci {
 					"option name Threads type spin default 1 min 1 max {}",
 					ThreadPool::available_threads()
 				);
+				println!("option name UCI_Chess960 type check default false");
 				println!("uciok");
 			}
 			"isready" => println!("readyok"),
@@ -143,7 +147,7 @@ impl Uci {
 				// Fresh history/killers/PV for a new game.
 				self.threads.clear();
 			}
-			"position" => handle_position(&mut self.board, rest),
+			"position" => handle_position(&mut self.board, rest, self.chess960),
 			"go" => self.go(rest),
 			"setoption" => self.handle_setoption(rest),
 			"stop" => self.shared_data.stop.store(true, Ordering::Relaxed),
@@ -207,7 +211,7 @@ impl Uci {
 		self.threads.main_thread().time_manager = TimeManager::new(limits, self.board.full_move_number(), 15);
 
 		let mv = self.threads.execute_searches();
-		println!("bestmove {}", mv.to_uci());
+		println!("bestmove {}", self.board.move_to_uci(mv));
 		io::stdout().flush().unwrap();
 	}
 
@@ -256,6 +260,9 @@ impl Uci {
 			// No search is running: this loop is the one that would be running it
 			self.shared_data.resize_tt(parsed_value);
 			println!("info string resized TT to {} mb", parsed_value);
+		} else if name.eq_ignore_ascii_case("UCI_Chess960") {
+			self.chess960 = value.eq_ignore_ascii_case("true");
+			self.board.set_chess960(self.chess960 || self.board.is_chess960());
 		} else if name.eq_ignore_ascii_case("Threads") {
 			match value.parse::<usize>() {
 				Ok(n) if (1..=ThreadPool::available_threads()).contains(&n) => {
@@ -271,7 +278,7 @@ impl Uci {
 	}
 }
 
-fn handle_position(board: &mut Board, rest: &str) {
+fn handle_position(board: &mut Board, rest: &str, chess960: bool) {
 	let (pos_part, moves_part) = match rest.find("moves") {
 		Some(i) => (rest[..i].trim(), Some(rest[i + "moves".len()..].trim())),
 		None => (rest.trim(), None),
@@ -284,6 +291,9 @@ fn handle_position(board: &mut Board, rest: &str) {
 			Ok(b) => *board = b,
 			Err(e) => eprintln!("bad fen: {e}"),
 		}
+	}
+	if chess960 {
+		board.set_chess960(true);
 	}
 
 	if let Some(moves_str) = moves_part {
@@ -340,6 +350,8 @@ fn parse_limits(color: Color, tokens: &[&str]) -> Limits {
 	}
 }
 
+/// Castles are accepted both ways: the king's move (e1g1) and king takes own rook (e1h1, what UCI_Chess960 sends).
+/// An exact match comes first, so in Chess960 a plain king step (f1g1) isn't taken for a castle that ends there.
 fn parse_uci_move(board: &mut Board, uci: &str) -> Option<MoveEntry> {
 	if uci.len() < 4 {
 		return None;
@@ -357,10 +369,17 @@ fn parse_uci_move(board: &mut Board, uci: &str) -> Option<MoveEntry> {
 	});
 
 	let legal = board.generate_all_legal_moves::<AllMoves>();
-	legal.into_iter().find(|move_entry| {
-		move_entry.mv().from() == from
-			&& move_entry.mv().to() == to
-			&& (!move_entry.mv().is_promotion()
-				|| Some(move_entry.mv().promotion_piece_type()) == promo)
+	let promo_ok = |mv: crate::types::moves::Move| !mv.is_promotion() || Some(mv.promotion_piece_type()) == promo;
+	let exact = legal.into_iter().find(|entry| {
+		let mv = entry.mv();
+		mv.from() == from && mv.to() == to && !mv.is_castling() && promo_ok(mv)
+	});
+	exact.or_else(|| {
+		legal.into_iter().find(|entry| {
+			let mv = entry.mv();
+			mv.is_castling()
+				&& mv.from() == from
+				&& (mv.to() == to || board.castling_rook_squares(board.side_to_move(), mv.flag()).0 == to)
+		})
 	})
 }
