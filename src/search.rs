@@ -10,6 +10,8 @@ use crate::{
 	types::{MAX_PLY, moves::Move, score::Score, tt::Bound},
 };
 use std::sync::atomic::Ordering;
+use crate::types::piece::PieceType;
+use crate::types::Rank;
 
 mod move_ordering;
 pub mod qsearch;
@@ -321,6 +323,7 @@ fn search<Node: NodeType>(
 
 	while let Some(mv) = picker.next(search_data) {
 		let is_quiet = mv.is_quiet();
+		// let moved_piece = search_data.board.get_piece_on_square(mv.from());
 
 		// =========================================================================================
 		// SEE Pruning
@@ -376,11 +379,14 @@ fn search<Node: NodeType>(
 			.tt
 			.prefetch(search_data.board.hash());
 
-		let mut check_extensions: i32 = 0;
+		let mut extentions: i32 = 0;
 		let mut lmr_reductions: i32 = 0;
 		if search_data.board.in_check() {
-			check_extensions = 1; // Check extensions
+			extentions = 1; // Check extensions
 		}
+		// else if moved_piece.piece_type() == PieceType::Pawn && (mv.to().get_rank() == Rank::R7 || mv.to().get_rank() == Rank::R2){
+		// 	extentions = 1;
+		// }
 		if depth >= LMR_MIN_DEPTH && moves_searched >= LMR_MIN_MOVES {
 			// search the first 3 moves in full, then LMR
 			// Only do LMR when not in check? (might be better)
@@ -395,7 +401,7 @@ fn search<Node: NodeType>(
 		}
 
 		// ===================== SEARCH ====================
-		let new_depth = depth + check_extensions - 1 - lmr_reductions;
+		let new_depth = depth + extentions - 1 - lmr_reductions;
 		let mut score: i32;
 		if moves_searched == 0 && Node::PV {
 			// PV is true for Root
@@ -424,7 +430,7 @@ fn search<Node: NodeType>(
 					search_data,
 					-alpha - 1,
 					-alpha,
-					depth + check_extensions - 1,
+					depth + extentions - 1,
 					ply + 1,
 					!cut_node,
 				);
@@ -436,7 +442,7 @@ fn search<Node: NodeType>(
 					search_data,
 					-beta,
 					-alpha,
-					depth - 1 + check_extensions,
+					depth - 1 + extentions,
 					ply + 1,
 					false,
 				);
