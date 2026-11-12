@@ -1,5 +1,11 @@
+mod search_stack;
+pub use search_stack::SearchStack;
+
+use crate::history::{ContinuationHistory, PawnCorrectionHistory};
 use crate::settings::Settings;
+use crate::types::piece::Piece;
 use crate::types::score::ScoreType;
+use crate::types::square::Square;
 use crate::{
 	board::Board,
 	history::{NoisyHistory, QuietHistory},
@@ -8,13 +14,10 @@ use crate::{
 	time_manager::TimeManager,
 	types::{MAX_PLY, moves::Move, score::Score, tt::TranspositionTable},
 };
-use std::ops::{Index, IndexMut};
 use std::sync::{
 	Arc, LazyLock,
 	atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-
 };
-use crate::history::CorrectionHistory;
 
 // =================================================================================================
 // Root Move
@@ -79,7 +82,7 @@ pub struct SearchData {
 	pub completed_depth: usize,
 	/// The deepest ply this iteration reached, quiescence included (UCI `seldepth`)
 	pub sel_depth: usize,
-	pub pawn_correction_history: CorrectionHistory,
+	pub pawn_correction_history: PawnCorrectionHistory,
 	pub killers: Killers,
 	pub nnue: NNUE,
 	pub noisy_history: NoisyHistory,
@@ -88,7 +91,8 @@ pub struct SearchData {
 	pub root_move: RootMove,
 	pub shared_data: Arc<SharedData>,
 	pub time_manager: TimeManager,
-	pub stack: SearchStack,
+	pub stack: SearchStack<SearchStackEntry>,
+	pub continuation_history: ContinuationHistory,
 }
 
 impl SearchData {
@@ -105,7 +109,7 @@ impl SearchData {
 			board,
 			completed_depth: 0,
 			sel_depth: 0,
-			pawn_correction_history: CorrectionHistory::default(),
+			pawn_correction_history: PawnCorrectionHistory::default(),
 			killers: Killers::default(),
 			nnue,
 			noisy_history: NoisyHistory::default(),
@@ -115,6 +119,7 @@ impl SearchData {
 			shared_data: shared,
 			time_manager: TimeManager::new(Limits::Infinite, 0, 0),
 			stack: SearchStack::default(),
+			continuation_history: ContinuationHistory::default(),
 		}
 	}
 
@@ -198,7 +203,10 @@ impl SearchData {
 		let nodes = self.nodes();
 		let nps: u128 = (nodes as u128) * 1_000_000 / self.elapsed_us().max(1);
 
-		let mut uci_out = String::from(format!("info depth {} seldepth {} ", self.completed_depth, self.sel_depth));
+		let mut uci_out = String::from(format!(
+			"info depth {} seldepth {} ",
+			self.completed_depth, self.sel_depth
+		));
 
 		if self.root_move.score.abs() >= Score::MATE_IN_MAX {
 			uci_out.push_str(&format!(
@@ -245,13 +253,16 @@ struct ThreadNodes(AtomicU64);
 impl NodeCounter {
 	pub fn new(threads: usize) -> Self {
 		Self {
-			slots: (0..threads.max(1)).map(|_| ThreadNodes::default()).collect(),
+			slots: (0..threads.max(1))
+				.map(|_| ThreadNodes::default())
+				.collect(),
 			threads: AtomicUsize::new(1),
 		}
 	}
 
 	pub fn set_threads(&self, threads: usize) {
-		self.threads.store(threads.clamp(1, self.slots.len()), Ordering::Relaxed);
+		self.threads
+			.store(threads.clamp(1, self.slots.len()), Ordering::Relaxed);
 	}
 
 	pub fn increment(&self, thread: usize) {
@@ -266,14 +277,18 @@ impl NodeCounter {
 	/// Every thread's nodes
 	pub fn count(&self) -> u64 {
 		let threads = self.threads.load(Ordering::Relaxed);
-		self.slots[..threads].iter().map(|slot| slot.0.load(Ordering::Relaxed)).sum()
+		self.slots[..threads]
+			.iter()
+			.map(|slot| slot.0.load(Ordering::Relaxed))
+			.sum()
 	}
 
 	pub fn reset(&self) {
-		self.slots.iter().for_each(|slot| slot.0.store(0, Ordering::Relaxed));
+		self.slots
+			.iter()
+			.for_each(|slot| slot.0.store(0, Ordering::Relaxed));
 	}
 }
-
 
 // =================================================================================================
 // LMR
@@ -287,7 +302,8 @@ pub static LMR_TABLE: LazyLock<[[i32; MAX_PLY]; MAX_PLY]> = LazyLock::new(|| {
 });
 fn lmr_reduction(depth: i32, moves_searched: i32) -> i32 {
 	((crate::params::LMR_BASE
-		+ (depth.max(1) as f64).ln() * (moves_searched.max(1) as f64).ln() / crate::params::LMR_DIVISOR)
+		+ (depth.max(1) as f64).ln() * (moves_searched.max(1) as f64).ln()
+			/ crate::params::LMR_DIVISOR)
 		.max(0.0)
 		* 1024.0) as i32
 }
@@ -308,7 +324,9 @@ impl PrincipalVariationTable {
 
 	/// Back to how `default()` makes it, without reallocating
 	pub fn reset(&mut self) {
-		self.table.iter_mut().for_each(|line| *line = [Move::NONE; MAX_PLY + 1]);
+		self.table
+			.iter_mut()
+			.for_each(|line| *line = [Move::NONE; MAX_PLY + 1]);
 		self.len = [0; MAX_PLY + 1];
 	}
 
@@ -393,53 +411,24 @@ impl Default for Killers {
 
 // =================================================================================================
 // Search Stack
+// Has both the static eval stack, and the move history stack
 // =================================================================================================
-/// Per-ply data for the current search path, indexed by `ply` (as `i32`).
-///
-/// The first `STACK_PADDING` entries sit *before* ply 0, so looking back from near the root
-/// (e.g. `stack[ply - 4]` at ply 1) lands on a default entry instead of going out of bounds.
-/// Those padding entries are never written to, so they always hold their defaults (e.g.
-/// `Score::NONE` for `static_eval`), which reads as "no data".
-const STACK_PADDING: usize = 8;
-
-pub struct SearchStack {
-	data: [StackEntry; MAX_PLY + STACK_PADDING + 8],
-}
-
 #[derive(Copy, Clone)]
-pub struct StackEntry {
+pub struct SearchStackEntry {
 	/// `Score::NONE` when there is no static eval (in check, or not searched yet)
 	pub static_eval: ScoreType,
+
+	pub moved_piece: Piece,
+	pub moved_to: Square,
 }
 
-impl Default for StackEntry {
+impl Default for SearchStackEntry {
 	fn default() -> Self {
 		Self {
 			static_eval: Score::NONE,
+
+			moved_to: Square::None,
+			moved_piece: Piece::None,
 		}
-	}
-}
-
-impl Default for SearchStack {
-	fn default() -> Self {
-		Self {
-			data: [StackEntry::default(); MAX_PLY + STACK_PADDING + 8],
-		}
-	}
-}
-
-impl Index<i32> for SearchStack {
-	type Output = StackEntry;
-
-	fn index(&self, ply: i32) -> &Self::Output {
-		debug_assert!(ply + STACK_PADDING as i32 >= 0);
-		&self.data[(ply + STACK_PADDING as i32) as usize]
-	}
-}
-
-impl IndexMut<i32> for SearchStack {
-	fn index_mut(&mut self, ply: i32) -> &mut Self::Output {
-		debug_assert!(ply + STACK_PADDING as i32 >= 0);
-		&mut self.data[(ply + STACK_PADDING as i32) as usize]
 	}
 }

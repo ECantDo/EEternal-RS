@@ -10,8 +10,6 @@ use crate::{
 	types::{MAX_PLY, moves::Move, score::Score, tt::Bound},
 };
 use std::sync::atomic::Ordering;
-use crate::types::piece::PieceType;
-use crate::types::Rank;
 
 mod move_ordering;
 pub mod qsearch;
