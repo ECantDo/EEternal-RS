@@ -1,13 +1,20 @@
-use crate::history::noisy_key;
-use crate::params::*;
-use crate::search::move_ordering::MovePicker;
-use crate::search::qsearch::qsearch;
-use crate::search::search_types::LMR_TABLE;
-use crate::types::score::is_valid;
 use crate::{
-	search::search_types::SearchData,
+	search::{
+		move_ordering::MovePicker,
+		qsearch::qsearch,
+		search_types::{LMR_TABLE, SearchData},
+	},
 	time_manager::Limits,
-	types::{MAX_PLY, moves::Move, score::Score, tt::Bound},
+	types::{
+		MAX_PLY,
+		moves::Move,
+		piece::Piece,
+		score::{Score, is_valid},
+		square::Square,
+		tt::Bound,
+	},
+	history::noisy_key,
+	params::*
 };
 use std::sync::atomic::Ordering;
 
@@ -146,8 +153,10 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 		// Only when there's a clock to save time on (or `go mate`): infinite, depth, nodes and movetime keep searching.
 		if root_depth >= 6
 			&& search_data.root_move.score.abs() >= Score::MATE_IN_MAX
-			&& matches!(search_data.time_manager.limits(), Limits::Fischer(..) | Limits::Cyclic(..) | Limits::Mate(_))
-		{
+			&& matches!(
+				search_data.time_manager.limits(),
+				Limits::Fischer(..) | Limits::Cyclic(..) | Limits::Mate(_)
+			) {
 			return search_data.root_move.mv;
 		}
 	}
@@ -166,7 +175,10 @@ fn search<Node: NodeType>(
 	debug_assert!(ply as usize <= MAX_PLY);
 	debug_assert!(-Score::INF <= alpha && alpha < beta && beta <= Score::INF);
 
-	search_data.shared_data.nodes.increment(search_data.thread_id);
+	search_data
+		.shared_data
+		.nodes
+		.increment(search_data.thread_id);
 	search_data.sel_depth = search_data.sel_depth.max(ply as usize + 1);
 
 	if !Node::ROOT && Node::PV {
@@ -272,6 +284,8 @@ fn search<Node: NodeType>(
 	{
 		let r = NMP_BASE_REDUCTION + depth / NMP_DEPTH_DIV;
 		search_data.board.make_null_move();
+		search_data.stack[ply].moved_piece = Piece::None;
+		search_data.stack[ply].moved_to = Square::A1;
 		let score = -search::<NonPV>(search_data, -beta, -beta + 1, depth - r, ply + 1, false);
 		search_data.board.undo_null_move();
 
@@ -321,7 +335,10 @@ fn search<Node: NodeType>(
 
 	while let Some(mv) = picker.next(search_data) {
 		let is_quiet = mv.is_quiet();
-		// let moved_piece = search_data.board.get_piece_on_square(mv.from());
+		let moved_piece = search_data.board.get_piece_on_square(mv.from());
+
+		search_data.stack[ply].moved_piece = moved_piece;
+		search_data.stack[ply].moved_to = mv.to();
 
 		// =========================================================================================
 		// SEE Pruning
@@ -489,9 +506,33 @@ fn search<Node: NodeType>(
 						// Must match score_quiet()'s convention exactly, or update()/get() write
 						// and read different table slots for the same real position.
 
+						for back in [1, 2] {
+							let prev = search_data.stack[ply - back];
+							search_data.continuation_history.update(
+								prev.moved_piece,
+								prev.moved_to,
+								moved_piece,
+								mv.to(),
+								bonus,
+							);
+						}
+
 						search_data.quiet_history.update(threats, stm, mv, bonus);
-						for &prev in &quiet_moves_tried[..quiet_moves_tried_len] {
-							search_data.quiet_history.update(threats, stm, prev, -bonus);
+						for &quiet in &quiet_moves_tried[..quiet_moves_tried_len] {
+							search_data
+								.quiet_history
+								.update(threats, stm, quiet, -bonus);
+
+							for back in [1, 2] {
+								let prev = search_data.stack[ply - back];
+								search_data.continuation_history.update(
+									prev.moved_piece,
+									prev.moved_to,
+									search_data.board.get_piece_on_square(quiet.from()),
+									quiet.to(),
+									-bonus,
+								);
+							}
 						}
 
 						// Killers

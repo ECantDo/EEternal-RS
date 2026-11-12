@@ -82,7 +82,7 @@ impl<'a> Iterator for OrderedMoves<'a> {
 	}
 }
 
-fn score_quiet(search_data: &SearchData, mv: Move, _ply: i32) -> i32 {
+fn score_quiet(search_data: &SearchData, mv: Move, ply: i32) -> i32 {
 	// Get their threats ... haven't made the move yet, so look to where they are attacking
 	let my_side = search_data.board.side_to_move();
 	let threats = search_data.board.attacks_by_color(!my_side);
@@ -94,7 +94,25 @@ fn score_quiet(search_data: &SearchData, mv: Move, _ply: i32) -> i32 {
 	// let pt: PieceType = search_data.board.get_piece_on_square(mv.from()).piece_type();
 	// score += escape[pt] * <is threatened?>
 
-	search_data.quiet_history.get(threats, my_side, mv)
+	let mut score = search_data.quiet_history.get(threats, my_side, mv);
+
+	let piece = search_data.board.get_piece_on_square(mv.from());
+
+	let p1 = &search_data.stack[ply - 1];
+	score += (search_data
+		.continuation_history
+		.get(p1.moved_piece, p1.moved_to, piece, mv.to()) as i32
+		* crate::params::CONTHIST_WEIGHT1_MULT)
+		/ 256;
+
+	let p2 = &search_data.stack[ply - 2];
+	score += (search_data
+		.continuation_history
+		.get(p2.moved_piece, p2.moved_to, piece, mv.to()) as i32
+		* crate::params::CONTHIST_WEIGHT2_MULT)
+		/ 256;
+
+	score
 }
 
 fn score_noisy(search_data: &SearchData, mv: Move) -> i32 {
@@ -245,7 +263,8 @@ impl MovePicker {
 
 					for i in self.noisy_end..self.moves.len() {
 						let mv = self.moves.get(i).mv();
-						self.moves.set_score(i, score_quiet(search_data, mv, self.ply));
+						self.moves
+							.set_score(i, score_quiet(search_data, mv, self.ply));
 					}
 				}
 				Stage::Quiet => {
@@ -390,8 +409,16 @@ mod tests {
 					let mut picker = MovePicker::new(tt, killers, 0);
 					let mut seen = Vec::new();
 					while let Some(mv) = picker.next(&search_data) {
-						assert!(legal.contains(&mv), "illegal {} from picker, {board}", mv.to_uci());
-						assert!(!seen.contains(&mv), "duplicate {} from picker, {board}", mv.to_uci());
+						assert!(
+							legal.contains(&mv),
+							"illegal {} from picker, {board}",
+							mv.to_uci()
+						);
+						assert!(
+							!seen.contains(&mv),
+							"duplicate {} from picker, {board}",
+							mv.to_uci()
+						);
 						seen.push(mv);
 					}
 					assert_eq!(seen.len(), legal.len(), "picker missed moves, {board}");

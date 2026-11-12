@@ -139,6 +139,7 @@ impl SearchData {
 		self.root_move = RootMove::default();
 		self.time_manager = TimeManager::new(Limits::Infinite, 0, 0);
 		self.stack = SearchStack::default();
+		self.continuation_history.clear();
 	}
 
 	pub fn new_search(&mut self) {
@@ -427,7 +428,7 @@ impl Default for SearchStackEntry {
 		Self {
 			static_eval: Score::NONE,
 
-			moved_to: Square::None,
+			moved_to: Square::A1,
 			moved_piece: Piece::None,
 		}
 	}
