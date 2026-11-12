@@ -199,6 +199,24 @@ impl SearchData {
 		self.time_manager.elapsed().as_nanos()
 	}
 
+	pub fn score_quiet_move(&self, mv: Move, piece: Piece, ply: i32) -> i32 {
+		let stm = self.board.side_to_move();
+		let threats = self.board.attacks_by_color(!stm);
+		let p1 = &self.stack[ply - 1];
+		let p2 = &self.stack[ply - 2];
+
+		self.quiet_history.get(threats, stm, mv)
+			+ self
+				.continuation_history
+				.get(p1.moved_piece, p1.moved_to, piece, mv.to()) as i32
+				* crate::params::CONTHIST_WEIGHT1_MULT
+				/ 256 + self
+			.continuation_history
+			.get(p2.moved_piece, p2.moved_to, piece, mv.to()) as i32
+			* crate::params::CONTHIST_WEIGHT2_MULT
+			/ 256
+	}
+
 	pub fn to_uci_info(&self) -> String {
 		let time_ms = self.elapsed_ms();
 		let nodes = self.nodes();

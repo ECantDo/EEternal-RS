@@ -1,4 +1,6 @@
 use crate::{
+	history::noisy_key,
+	params::*,
 	search::{
 		move_ordering::MovePicker,
 		qsearch::qsearch,
@@ -13,8 +15,6 @@ use crate::{
 		square::Square,
 		tt::Bound,
 	},
-	history::noisy_key,
-	params::*
 };
 use std::sync::atomic::Ordering;
 
@@ -337,6 +337,12 @@ fn search<Node: NodeType>(
 		let is_quiet = mv.is_quiet();
 		let moved_piece = search_data.board.get_piece_on_square(mv.from());
 
+		let hist = if is_quiet {
+			search_data.score_quiet_move(mv, moved_piece, ply)
+		} else {
+			0
+		};
+
 		search_data.stack[ply].moved_piece = moved_piece;
 		search_data.stack[ply].moved_to = mv.to();
 
@@ -403,16 +409,19 @@ fn search<Node: NodeType>(
 		// 	extentions = 1;
 		// }
 		if depth >= LMR_MIN_DEPTH && moves_searched >= LMR_MIN_MOVES {
-			// search the first 3 moves in full, then LMR
+			// search the first 3 moves in full, then LMR <- SPSA now says 4
 			// Only do LMR when not in check? (might be better)
 			lmr_reductions = LMR_TABLE[depth as usize][moves_searched];
-
-			// TODO: Try this
 			if moves_searched >= LMR_NOT_IMPROVING_MIN_MOVES {
 				lmr_reductions += LMR_NOT_IMPROVING * !improving as i32;
 			}
 
+			if is_quiet {
+				lmr_reductions -= hist * LMR_HIST_MULT / 1024;
+			}
+
 			lmr_reductions /= 1024;
+			lmr_reductions = lmr_reductions.clamp(0, depth - 1);
 		}
 
 		// ===================== SEARCH ====================
