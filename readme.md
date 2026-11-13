@@ -23,7 +23,7 @@ Qiles Corey, from the
 - [ ] Implement **MultiPV** to see more good lines from the engine
 - [ ] Implement an improved **Multi-layer NNUE** (Implemented, but not yet stronger than the current net)
 - [ ] Find who to pester to get my engine on the CCRL list (and get on the list(s))
-- [ ] Beat Stockfish 10 in Chess960
+- [x] Beat Stockfish 10 in Chess960
 
 *Elo goals are for **one** search thread - any LazySMP used does not count*
 
@@ -109,8 +109,8 @@ positions, each played with both colours), no tablebases.
 
 | Version | Approx Elo | Games | Opponent | Opponent Elo | W / L / D |
 |---------|------------|-------|----------|--------------|-----------|
-| 0.3.1 | **3664 +/- 33** | 256 | Stockfish 10 | 3740 | 49 / 104 / 103 |
 | 0.3.2 | **3788 +/- 16** | 1000 | Stockfish 10 | 3740 | 327 / 191 / 482 |
+| 0.3.1 | **3664 +/- 33** | 256 | Stockfish 10 | 3740 | 49 / 104 / 103 |
 
 ---
 
