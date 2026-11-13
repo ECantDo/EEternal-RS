@@ -392,6 +392,18 @@ fn search<Node: NodeType>(
 			continue;
 		}
 
+		// =========================================================================================
+		// History Pruning
+		if !Node::ROOT
+			&& !in_check
+			&& is_quiet
+			&& best_score > -Score::MATE_IN_MAX
+			&& depth <= HP_MAX_DEPTH
+			&& hist < -HP_MARGIN * depth{
+			continue;
+		}
+
+
 		search_data.make_move(mv);
 
 		#[cfg(feature = "prefetch")]
