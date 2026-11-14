@@ -380,12 +380,14 @@ fn search<Node: NodeType>(
 				return score;
 			}
 
-			if score < singular_beta {
+			if !Node::PV && depth < SE_DOUBLE_DEPTH && score < singular_beta - SE_DOUBLE_MARGIN {
+				se_ext = Some(2);
+			} else if score < singular_beta {
 				se_ext = Some(1);
 			} else if singular_beta >= beta {
 				return singular_beta; // Multicut
 			}
-			// TODO: SPRT this separately to just extending
+			// TODO: SPRT this separately to just extending - triggers very rarely, unlikely to be better
 			// else if tt_probe.tt_score >= beta {
 			// 	se_ext = Some(-1);
 			// }
@@ -462,7 +464,7 @@ fn search<Node: NodeType>(
 
 		let extentions: i32 = match se_ext {
 			Some(x) => x,
-			None => search_data.board.in_check() as i32 // Check extensions
+			None => search_data.board.in_check() as i32, // Check extensions
 		};
 
 		let mut lmr_reductions: i32 = 0;
