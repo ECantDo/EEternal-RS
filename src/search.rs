@@ -150,7 +150,7 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 		let total_nodes = search_data.thread_nodes().max(1);
 		search_data
 			.time_manager
-			.update_scale(root_depth, best_nodes as f64 / total_nodes as f64);
+			.update_scale(root_depth, search_data.root_move.mv, best_nodes as f64 / total_nodes as f64);
 
 		if search_data
 			.time_manager

@@ -1,6 +1,7 @@
 use crate::search::search_types::{SearchData, SharedData};
 use crate::params::*;
 use crate::platform::Instant;
+use crate::types::moves::Move;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug)]
@@ -16,6 +17,9 @@ pub enum Limits {
 
 const TIME_OVERHEAD_MS: u64 = 3;
 
+/// Soft bound multiplier by how many iterations in a row the best move has stayed the same (0 = it just changed)
+const TM_STABILITY: [f64; 5] = [TM_STABILITY_0, TM_STABILITY_1, TM_STABILITY_2, TM_STABILITY_3, TM_STABILITY_4];
+
 #[derive(Clone)]
 pub struct TimeManager {
 	limits: Limits,
@@ -24,6 +28,9 @@ pub struct TimeManager {
 	hard_bound: Duration,
 	/// Multiplies the soft bound, set after every completed iteration (`update_scale`)
 	soft_scale: f64,
+	/// The best move after the last completed iteration, and for how many iterations in a row it has been best
+	prev_best: Move,
+	stability: usize,
 }
 
 impl TimeManager {
@@ -73,6 +80,8 @@ impl TimeManager {
 			soft_bound: Duration::from_millis(soft.saturating_sub(TIME_OVERHEAD_MS)),
 			hard_bound: Duration::from_millis(hard.saturating_sub(TIME_OVERHEAD_MS)),
 			soft_scale: 1.0,
+			prev_best: Move::NONE,
+			stability: 0,
 		}
 	}
 
@@ -85,15 +94,30 @@ impl TimeManager {
 		}
 	}
 
-	/// After each completed iteration. `best_move_fraction`: the share of this thread's nodes spent under the
-	/// best root move. A big share means the alternatives were refuted quickly, so the move is probably settled
-	/// and the search can stop sooner; a small one means other moves were close and it's worth thinking longer.
-	/// Shallow iterations are too noisy to judge, so the scale stays 1 until TM_NODE_MIN_DEPTH.
-	pub fn update_scale(&mut self, depth: usize, best_move_fraction: f64) {
+	/// After each completed iteration, on the thread that keeps time.
+	///
+	/// - `best_move_fraction`, node TM: the share of this thread's nodes spent under the best root move. A big
+	///   share means the alternatives were refuted quickly, so the move is probably settled and the search can
+	///   stop sooner; a small one means other moves were close and it's worth thinking longer.
+	/// - Best-move stability: the more iterations in a row the best move has stayed the same, the less time is
+	///   needed; right after it changes, think longer.
+	///
+	/// Shallow iterations are too noisy to judge, so the scale stays 1 until TM_NODE_MIN_DEPTH (the stability
+	/// count is still kept from depth 1).
+	pub fn update_scale(&mut self, depth: usize, best_move: Move, best_move_fraction: f64) {
+		self.stability = if best_move == self.prev_best {
+			(self.stability + 1).min(TM_STABILITY.len() - 1)
+		} else {
+			0
+		};
+		self.prev_best = best_move;
+
 		if (depth as i32) < TM_NODE_MIN_DEPTH {
 			return;
 		}
-		self.soft_scale = (TM_NODE_BASE - best_move_fraction.clamp(0.0, 1.0)) * TM_NODE_MULT;
+		let node_scale = (TM_NODE_BASE - best_move_fraction.clamp(0.0, 1.0)) * TM_NODE_MULT;
+		let stability_scale = TM_STABILITY[self.stability];
+		self.soft_scale = node_scale * stability_scale;
 	}
 
 	pub fn check_time(&self, search_data: &SearchData) -> bool {
