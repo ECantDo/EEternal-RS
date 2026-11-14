@@ -248,17 +248,13 @@ fn search<Node: NodeType>(
 		}
 	}
 	let in_check = search_data.board.in_check();
-	let stm = search_data.board.side_to_move();
 
 	let static_eval = if in_check {
 		-Score::INF
 	} else {
 		let raw_eval = search_data.evaluate();
 		// /32 failed SPRT (-33 with the fail-low fix), /64 passed
-		let correction: i32 = search_data
-			.pawn_correction_history
-			.get(stm, search_data.board.pawn_key())
-			/ CORRHIST_DIV;
+		let correction: i32 = search_data.correction();
 		(raw_eval + correction).clamp(-Score::MATE_IN_MAX + 1, Score::MATE_IN_MAX - 1)
 	};
 
@@ -724,7 +720,7 @@ fn search<Node: NodeType>(
 			.store(hash, tt_move, depth, best_score, bound, ply);
 
 		// =============================================================================================
-		// Update Pawn Correction History
+		// Update Correction History (pawn + non-pawn)
 		// Use tt_move, not best_move: on a fail low best_move is only the least-bad move (often a
 		// capture), which would skip most of the negative updates. tt_move is NONE there.
 		if !in_check
@@ -735,9 +731,7 @@ fn search<Node: NodeType>(
 			let bonus = (CORRHIST_BONUS_MULT * depth * (best_score - static_eval)
 				/ CORRHIST_BONUS_DIV)
 				.clamp(CORRHIST_BONUS_MIN, CORRHIST_BONUS_MAX);
-			search_data
-				.pawn_correction_history
-				.update(stm, search_data.board.pawn_key(), bonus);
+			search_data.update_correction(bonus);
 		}
 	}
 

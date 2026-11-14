@@ -5,6 +5,7 @@ use crate::types::piece::PieceType;
 pub struct HashKeys {
 	pub zob: u64,
 	pub pawn: u64,
+	pub non_pawn: [u64; 2],
 }
 
 impl HashKeys {
@@ -18,6 +19,8 @@ impl HashKeys {
 		
 		if piece.piece_type() == PieceType::Pawn {
 			self.pawn ^= pk;
+		} else {
+			self.non_pawn[piece.color()] ^= pk;
 		}
 	}
 

@@ -142,6 +142,11 @@ impl Board {
 		self.board_state.hash_keys.pawn
 	}
 
+	/// Hash of one colour's non-pawn pieces (king included), for non-pawn correction history
+	pub fn non_pawn_key(&self, color: Color) -> u64 {
+		self.board_state.hash_keys.non_pawn[color]
+	}
+
 	pub const fn material(&self) -> i32 {
 		self.board_state.material
 	}

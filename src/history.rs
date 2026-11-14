@@ -126,11 +126,14 @@ pub fn noisy_key(board: &Board, mv: Move, stm: Color) -> (PieceType, Square) {
 // =================================================================================================
 // Pawn Correction History
 // =================================================================================================
-pub struct PawnCorrectionHistory {
+pub struct CorrectionHistory {
 	entries: Box<[[i16; Self::SIZE]; 2]>, // [stm][pawn_key & mask]
 }
 
-impl PawnCorrectionHistory {
+impl CorrectionHistory {
+	// SIZE = entries per side to move (2^16)
+	// bytes = 2 (stm) * SIZE * 2 (i16) = 256 KiB per table
+	// So 512 KiB for the pawn and non-pawn tables
 	const SIZE: usize = 1 << 16;
 	const MASK: usize = Self::SIZE - 1;
 	const MAX_HISTORY: i32 = crate::params::CORRHIST_MAX;
@@ -145,14 +148,14 @@ impl PawnCorrectionHistory {
 	}
 }
 
-impl PawnCorrectionHistory {
+impl CorrectionHistory {
 	/// Fresh (all zero) again, reusing the allocation
 	pub fn clear(&mut self) {
 		zero_in_place(&mut self.entries);
 	}
 }
 
-impl Default for PawnCorrectionHistory {
+impl Default for CorrectionHistory {
 	fn default() -> Self {
 		Self {
 			entries: zeroed_box(),

@@ -1,8 +1,10 @@
 mod search_stack;
 pub use search_stack::SearchStack;
 
-use crate::history::{ContinuationHistory, PawnCorrectionHistory};
+use crate::history::{ContinuationHistory, CorrectionHistory};
+use crate::params::CORRHIST_DIV;
 use crate::settings::Settings;
+use crate::types::color::Color;
 use crate::types::piece::Piece;
 use crate::types::score::ScoreType;
 use crate::types::square::Square;
@@ -82,7 +84,11 @@ pub struct SearchData {
 	pub completed_depth: usize,
 	/// The deepest ply this iteration reached, quiescence included (UCI `seldepth`)
 	pub sel_depth: usize,
-	pub pawn_correction_history: PawnCorrectionHistory,
+	// Pawn specific corrections
+	pub pawn_correction_history: CorrectionHistory,
+	// Non-pawns corrections
+	pub correction_history: CorrectionHistory,
+
 	pub killers: Killers,
 	pub nnue: NNUE,
 	pub noisy_history: NoisyHistory,
@@ -111,7 +117,8 @@ impl SearchData {
 			board,
 			completed_depth: 0,
 			sel_depth: 0,
-			pawn_correction_history: PawnCorrectionHistory::default(),
+			pawn_correction_history: CorrectionHistory::default(),
+			correction_history: CorrectionHistory::default(),
 			killers: Killers::default(),
 			nnue,
 			noisy_history: NoisyHistory::default(),
@@ -134,6 +141,7 @@ impl SearchData {
 		self.completed_depth = 0;
 		self.sel_depth = 0;
 		self.pawn_correction_history.clear();
+		self.correction_history.clear();
 		self.killers = Killers::default();
 		self.nnue.reset(&self.board);
 		self.noisy_history.clear();
@@ -151,6 +159,26 @@ impl SearchData {
 		self.nnue.reset(&self.board);
 		self.pv_table.clear(0);
 		self.root_move = RootMove::default();
+	}
+
+	/// What to add to the raw eval: pawn structure, plus each colour's non-pawn pieces
+	pub fn correction(&self) -> i32 {
+		let stm = self.board.side_to_move();
+		(self.pawn_correction_history.get(stm, self.board.pawn_key())
+			+ self.correction_history.get(stm, self.board.non_pawn_key(Color::White))
+			+ self.correction_history.get(stm, self.board.non_pawn_key(Color::Black)))
+			/ CORRHIST_DIV
+	}
+
+	/// Moves all three corrections toward the search result
+	pub fn update_correction(&mut self, bonus: i32) {
+		let stm = self.board.side_to_move();
+		let pawn_key = self.board.pawn_key();
+		let white_key = self.board.non_pawn_key(Color::White);
+		let black_key = self.board.non_pawn_key(Color::Black);
+		self.pawn_correction_history.update(stm, pawn_key, bonus);
+		self.correction_history.update(stm, white_key, bonus);
+		self.correction_history.update(stm, black_key, bonus);
 	}
 
 	pub fn evaluate(&mut self) -> i32 {

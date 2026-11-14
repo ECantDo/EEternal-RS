@@ -9,7 +9,7 @@ use crate::{
 	},
 	types::{MAX_PLY, moves::Move, score::Score},
 };
-use crate::params::{CORRHIST_DIV, QS_DELTA_MARGIN};
+use crate::params::QS_DELTA_MARGIN;
 use std::sync::atomic::Ordering;
 
 pub fn qsearch<NODE: NodeType>(
@@ -41,7 +41,6 @@ pub fn qsearch<NODE: NodeType>(
 	}
 
 	let in_check = search_data.board.in_check();
-	let stm = search_data.board.side_to_move();
 
 	let stand_pat: i32;
 	if in_check {
@@ -49,10 +48,7 @@ pub fn qsearch<NODE: NodeType>(
 	} else {
 		let raw_eval = search_data.evaluate();
 		// /32 failed SPRT (-33 with the fail-low fix), /64 passed
-		let correction: i32 = search_data
-			.pawn_correction_history
-			.get(stm, search_data.board.pawn_key())
-			/ CORRHIST_DIV;
+		let correction: i32 = search_data.correction();
 		stand_pat = (raw_eval + correction).clamp(-Score::MATE_IN_MAX + 1, Score::MATE_IN_MAX - 1);
 
 		if stand_pat >= beta {
