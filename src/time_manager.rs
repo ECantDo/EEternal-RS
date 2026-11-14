@@ -2,6 +2,7 @@ use crate::search::search_types::{SearchData, SharedData};
 use crate::params::*;
 use crate::platform::Instant;
 use crate::types::moves::Move;
+use crate::types::score::Score;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +32,8 @@ pub struct TimeManager {
 	/// The best move after the last completed iteration, and for how many iterations in a row it has been best
 	prev_best: Move,
 	stability: usize,
+	/// The root score after the last completed iteration (Score::NONE before the first)
+	prev_score: i32,
 }
 
 impl TimeManager {
@@ -82,6 +85,7 @@ impl TimeManager {
 			soft_scale: 1.0,
 			prev_best: Move::NONE,
 			stability: 0,
+			prev_score: Score::NONE,
 		}
 	}
 
@@ -101,23 +105,32 @@ impl TimeManager {
 	///   stop sooner; a small one means other moves were close and it's worth thinking longer.
 	/// - Best-move stability: the more iterations in a row the best move has stayed the same, the less time is
 	///   needed; right after it changes, think longer.
+	/// - Score drop: when the score fell since the last iteration, something went wrong (a threat showed up), so
+	///   think longer; when it rose, a little less. Mate scores are left out.
 	///
 	/// Shallow iterations are too noisy to judge, so the scale stays 1 until TM_NODE_MIN_DEPTH (the stability
 	/// count is still kept from depth 1).
-	pub fn update_scale(&mut self, depth: usize, best_move: Move, best_move_fraction: f64) {
+	pub fn update_scale(&mut self, depth: usize, best_move: Move, score: i32, best_move_fraction: f64) {
 		self.stability = if best_move == self.prev_best {
 			(self.stability + 1).min(TM_STABILITY.len() - 1)
 		} else {
 			0
 		};
 		self.prev_best = best_move;
+		let prev_score = self.prev_score;
+		self.prev_score = score;
 
 		if (depth as i32) < TM_NODE_MIN_DEPTH {
 			return;
 		}
 		let node_scale = (TM_NODE_BASE - best_move_fraction.clamp(0.0, 1.0)) * TM_NODE_MULT;
 		let stability_scale = TM_STABILITY[self.stability];
-		self.soft_scale = node_scale * stability_scale;
+		let score_scale = if prev_score.abs() < Score::MATE_IN_MAX && score.abs() < Score::MATE_IN_MAX {
+			(1.0 + (prev_score - score) as f64 * TM_SCORE_MULT).clamp(TM_SCORE_MIN, TM_SCORE_MAX)
+		} else {
+			1.0
+		};
+		self.soft_scale = node_scale * stability_scale * score_scale;
 	}
 
 	pub fn check_time(&self, search_data: &SearchData) -> bool {
