@@ -439,15 +439,21 @@ pub struct SearchStackEntry {
 
 	pub moved_piece: Piece,
 	pub moved_to: Square,
+	pub excluded: Move,
 }
 
 impl Default for SearchStackEntry {
 	fn default() -> Self {
 		Self {
+			// Improving
 			static_eval: Score::NONE,
 
+			// Cont history
 			moved_to: Square::A1,
 			moved_piece: Piece::None,
+
+			// Singular Extensions
+			excluded: Move::NONE,
 		}
 	}
 }

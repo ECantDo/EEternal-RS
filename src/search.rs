@@ -209,11 +209,14 @@ fn search<Node: NodeType>(
 		.tt
 		.probe(hash, depth, alpha, beta, ply);
 
+	let excluded = search_data.stack[ply].excluded;
+
+	// If the score is `some` - then we have a valid TT move and just return it
 	if let Some(score) = tt_probe.score {
 		// Don't cut PV nodes short on a TT hit — we need to walk this line
 		// ourselves to build an accurate principal variation, not just know
 		// its final score.
-		if !Node::PV {
+		if !Node::PV && excluded == Move::NONE {
 			return score;
 		}
 	}
@@ -277,6 +280,7 @@ fn search<Node: NodeType>(
 	// Null move
 	if cut_node
 		&& !in_check
+		&& excluded == Move::NONE
 		&& depth >= NMP_MIN_DEPTH
 		&& (static_eval >= beta)
 		&& beta.abs() < Score::MATE_IN_MAX
@@ -334,6 +338,11 @@ fn search<Node: NodeType>(
 	let mut noisy_moves_tried_len: usize = 0;
 
 	while let Some(mv) = picker.next(search_data) {
+		// Skip the excluded move
+		if mv == excluded {
+			continue;
+		}
+
 		let is_quiet = mv.is_quiet();
 		let moved_piece = search_data.board.get_piece_on_square(mv.from());
 
@@ -342,6 +351,45 @@ fn search<Node: NodeType>(
 		} else {
 			0
 		};
+
+		let mut se_ext: Option<i32> = None;
+		if !Node::ROOT && mv == tt_probe.best_move
+			&& search_data.stack[ply].excluded == Move::NONE // No current SE
+			&& depth >= SE_MIN_DEPTH
+			&& tt_probe.depth >= depth - SE_TT_DEPTH_MARGIN
+			&& matches!(tt_probe.bound, Bound::Lower | Bound::Exact)
+			&& tt_probe.tt_score.abs() < Score::MATE_IN_MAX
+		{
+			let singular_beta = tt_probe.tt_score - SE_BETA_MULT * depth;
+			let singular_depth = (depth - 1) / 2;
+
+			search_data.stack[ply].excluded = mv;
+			let score = search::<NonPV>(
+				search_data,
+				singular_beta - 1,
+				singular_beta,
+				singular_depth,
+				ply,
+				cut_node,
+			);
+
+			search_data.stack[ply].excluded = Move::NONE;
+
+			// Search aborted
+			if score.abs() >= Score::NONE {
+				return score;
+			}
+
+			if score < singular_beta {
+				se_ext = Some(1);
+			} else if singular_beta >= beta {
+				return singular_beta; // Multicut
+			}
+			// TODO: SPRT this separately to just extending
+			// else if tt_probe.tt_score >= beta {
+			// 	se_ext = Some(-1);
+			// }
+		}
 
 		search_data.stack[ply].moved_piece = moved_piece;
 		search_data.stack[ply].moved_to = mv.to();
@@ -399,10 +447,10 @@ fn search<Node: NodeType>(
 			&& is_quiet
 			&& best_score > -Score::MATE_IN_MAX
 			&& depth <= HP_MAX_DEPTH
-			&& hist < -HP_MARGIN * depth{
+			&& hist < -HP_MARGIN * depth
+		{
 			continue;
 		}
-
 
 		search_data.make_move(mv);
 
@@ -412,11 +460,13 @@ fn search<Node: NodeType>(
 			.tt
 			.prefetch(search_data.board.hash());
 
-		let mut extentions: i32 = 0;
+		let extentions: i32 = match se_ext {
+			Some(x) => x,
+			None => search_data.board.in_check() as i32 // Check extensions
+		};
+
 		let mut lmr_reductions: i32 = 0;
-		if search_data.board.in_check() {
-			extentions = 1; // Check extensions
-		}
+
 		// else if moved_piece.piece_type() == PieceType::Pawn && (mv.to().get_rank() == Rank::R7 || mv.to().get_rank() == Rank::R2){
 		// 	extentions = 1;
 		// }
@@ -605,47 +655,54 @@ fn search<Node: NodeType>(
 	// pruning above needs a searched move first (best_score > -MATE_IN_MAX).
 	// (Not `moves_searched == 0`: a cutoff on the first move breaks before it's counted)
 	if best_score == -Score::INF {
+		if excluded != Move::NONE {
+			return alpha;
+		}
+
 		if in_check {
 			return Score::mated_in(ply);
 		}
 		return 0;
 	}
 
-	// =============================================================================================
-	// TT Store
-	let bound = if best_score >= beta {
-		Bound::Lower
-	} else if best_score <= alpha_orig {
-		Bound::Upper
-	} else {
-		Bound::Exact
-	};
-	// On a fail low every move was an upper bound, so best_move is just the least-bad guess.
-	// Store NONE instead; store() then keeps whatever move was already in the entry.
-	let tt_move = if bound == Bound::Upper {
-		Move::NONE
-	} else {
-		best_move
-	};
-	search_data
-		.shared_data
-		.tt
-		.store(hash, tt_move, depth, best_score, bound, ply);
-
-	// =============================================================================================
-	// Update Pawn Correction History
-	// Use tt_move, not best_move: on a fail low best_move is only the least-bad move (often a
-	// capture), which would skip most of the negative updates. tt_move is NONE there.
-	if !in_check
-		&& (tt_move == Move::NONE || tt_move.is_quiet())
-		&& !(bound == Bound::Lower && best_score <= static_eval)
-		&& !(bound == Bound::Upper && best_score >= static_eval)
-	{
-		let bonus = (CORRHIST_BONUS_MULT * depth * (best_score - static_eval) / CORRHIST_BONUS_DIV)
-			.clamp(CORRHIST_BONUS_MIN, CORRHIST_BONUS_MAX);
+	if excluded == Move::NONE {
+		// =============================================================================================
+		// TT Store
+		let bound = if best_score >= beta {
+			Bound::Lower
+		} else if best_score <= alpha_orig {
+			Bound::Upper
+		} else {
+			Bound::Exact
+		};
+		// On a fail low every move was an upper bound, so best_move is just the least-bad guess.
+		// Store NONE instead; store() then keeps whatever move was already in the entry.
+		let tt_move = if bound == Bound::Upper {
+			Move::NONE
+		} else {
+			best_move
+		};
 		search_data
-			.pawn_correction_history
-			.update(stm, search_data.board.pawn_key(), bonus);
+			.shared_data
+			.tt
+			.store(hash, tt_move, depth, best_score, bound, ply);
+
+		// =============================================================================================
+		// Update Pawn Correction History
+		// Use tt_move, not best_move: on a fail low best_move is only the least-bad move (often a
+		// capture), which would skip most of the negative updates. tt_move is NONE there.
+		if !in_check
+			&& (tt_move == Move::NONE || tt_move.is_quiet())
+			&& !(bound == Bound::Lower && best_score <= static_eval)
+			&& !(bound == Bound::Upper && best_score >= static_eval)
+		{
+			let bonus = (CORRHIST_BONUS_MULT * depth * (best_score - static_eval)
+				/ CORRHIST_BONUS_DIV)
+				.clamp(CORRHIST_BONUS_MIN, CORRHIST_BONUS_MAX);
+			search_data
+				.pawn_correction_history
+				.update(stm, search_data.board.pawn_key(), bonus);
+		}
 	}
 
 	best_score

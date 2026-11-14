@@ -1,7 +1,8 @@
 use crate::types::moves::Move;
+use crate::types::score::Score;
+use std::cell::UnsafeCell;
 #[cfg(feature = "nightly")]
 use std::hint::{Locality, prefetch_read};
-use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 const AGE_CYCLE: u8 = 1 << 5;
@@ -128,9 +129,11 @@ impl TTCluster {
 }
 
 pub struct ProbeResult {
-	pub score: Option<i32>,
+	pub score: Option<i32>, // a usable cutoff, as now
 	pub best_move: Move,
-	pub depth: i32, // -1 if nothing found
+	pub depth: i32,    // -1 if nothing found
+	pub tt_score: i32, // from_tt_score(entry.score), Score::NONE if nothing found
+	pub bound: Bound,  // Bound::None if nothing found
 }
 
 /// The clusters sit in an `UnsafeCell` so `resize` works through a shared reference (the UCI listener
@@ -180,7 +183,6 @@ impl TranspositionTable {
 		self.age.store(0, Ordering::Relaxed);
 	}
 
-
 	pub fn new_search(&self) {
 		let age = self.age.load(Ordering::Relaxed);
 		self.age.store((age + 1) & AGE_MASK, Ordering::Relaxed);
@@ -227,34 +229,45 @@ impl TranspositionTable {
 				continue;
 			}
 
+			// Found the entry for this position. Read everything it stores, up front:
+			// the stored score (adjusted for mate distance from this ply), its bound, and its depth.
 			let entry_depth = entry.depth as i32;
-			if entry_depth < depth {
-				return ProbeResult {
-					score: None,
-					best_move: entry.mv,
-					depth: entry_depth,
-				};
-			}
+			let bound = entry.flags.bound();
+			let tt_score = Self::from_tt_score(entry.score as i32, ply);
 
-			let score = Self::from_tt_score(entry.score as i32, ply);
-			let usable = match entry.flags.bound() {
+			// Can the caller return this score right now (a TT cutoff)? Two gates:
+			//   1. the entry was searched at least as deep as we're about to search, and
+			//   2. its bound proves the result for this window:
+			//      Exact always; Upper ("at most tt_score") only if that's <= alpha;
+			//      Lower ("at least tt_score") only if that's >= beta.
+			let deep_enough = entry_depth >= depth;
+			let bound_ok = match bound {
 				Bound::Exact => true,
-				Bound::Upper => score <= alpha,
-				Bound::Lower => score >= beta,
+				Bound::Upper => tt_score <= alpha,
+				Bound::Lower => tt_score >= beta,
 				Bound::None => false,
 			};
+			let cutoff = deep_enough && bound_ok;
 
 			return ProbeResult {
-				score: if usable { Some(score) } else { None },
+				// Only set when the search may return it immediately (same behavior as before)
+				score: if cutoff { Some(tt_score) } else { None },
 				best_move: entry.mv,
 				depth: entry_depth,
+				// Always set when an entry was found, whether it allows a cutoff or not:
+				// singular extensions use these as a rough "how good was the TT move" estimate
+				tt_score,
+				bound,
 			};
 		}
 
+		// Nothing stored for this position
 		ProbeResult {
 			score: None,
 			best_move: Move::NONE,
 			depth: -1,
+			tt_score: Score::NONE,
+			bound: Bound::None,
 		}
 	}
 
