@@ -1,5 +1,5 @@
 use crate::{
-	board::generate_moves::AllMoves,
+	// board::generate_moves::AllMoves, // only the single-reply TM (off) needs it
 	history::noisy_key,
 	params::*,
 	search::{
@@ -88,9 +88,10 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 	search_data.pv_table.clear(0);
 	search_data.root_nodes.fill(0);
 
-	// With a clock running and only one legal move, there's nothing to think about: play it after depth 1
-	let single_reply = matches!(search_data.time_manager.limits(), Limits::Fischer(..) | Limits::Cyclic(..))
-		&& search_data.board.generate_all_legal_moves::<AllMoves>().len() == 1;
+	// Single-reply TM is off (SPRT 0378 H0, -10.6 +/- 9.2): with a clock running and only one legal move, play it
+	// after depth 1
+	// let single_reply = matches!(search_data.time_manager.limits(), Limits::Fischer(..) | Limits::Cyclic(..))
+	// 	&& search_data.board.generate_all_legal_moves::<AllMoves>().len() == 1;
 
 	let mut prev_score: i32 = 0;
 
@@ -166,7 +167,7 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 			.time_manager
 			.soft_limit_exceeded(&*search_data.shared_data)
 			|| search_data.shared_data.stop.load(Ordering::Relaxed)
-			|| single_reply
+			// || single_reply
 		{
 			break;
 		}
