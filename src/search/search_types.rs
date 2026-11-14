@@ -93,6 +93,8 @@ pub struct SearchData {
 	pub time_manager: TimeManager,
 	pub stack: SearchStack<SearchStackEntry>,
 	pub continuation_history: ContinuationHistory,
+	/// Nodes this thread spent under each root move this search (index `search::root_index`), for node TM
+	pub root_nodes: Box<[u64; 4096]>,
 }
 
 impl SearchData {
@@ -120,6 +122,7 @@ impl SearchData {
 			time_manager: TimeManager::new(Limits::Infinite, 0, 0),
 			stack: SearchStack::default(),
 			continuation_history: ContinuationHistory::default(),
+			root_nodes: Box::new([0; 4096]),
 		}
 	}
 

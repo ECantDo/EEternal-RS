@@ -22,6 +22,8 @@ pub struct TimeManager {
 	start_time: Instant,
 	soft_bound: Duration,
 	hard_bound: Duration,
+	/// Multiplies the soft bound, set after every completed iteration (`update_scale`)
+	soft_scale: f64,
 }
 
 impl TimeManager {
@@ -70,6 +72,7 @@ impl TimeManager {
 			start_time: Instant::now(),
 			soft_bound: Duration::from_millis(soft.saturating_sub(TIME_OVERHEAD_MS)),
 			hard_bound: Duration::from_millis(hard.saturating_sub(TIME_OVERHEAD_MS)),
+			soft_scale: 1.0,
 		}
 	}
 
@@ -78,8 +81,19 @@ impl TimeManager {
 			Limits::Infinite | Limits::Depth(_) | Limits::Mate(_) => false,
 			Limits::Nodes(max) => shared_data.nodes.count() >= max,
 			Limits::Time(max) => self.start_time.elapsed() >= Duration::from_millis(max),
-			_ => self.start_time.elapsed() >= self.soft_bound,
+			_ => self.start_time.elapsed() >= self.soft_bound.mul_f64(self.soft_scale),
 		}
+	}
+
+	/// After each completed iteration. `best_move_fraction`: the share of this thread's nodes spent under the
+	/// best root move. A big share means the alternatives were refuted quickly, so the move is probably settled
+	/// and the search can stop sooner; a small one means other moves were close and it's worth thinking longer.
+	/// Shallow iterations are too noisy to judge, so the scale stays 1 until TM_NODE_MIN_DEPTH.
+	pub fn update_scale(&mut self, depth: usize, best_move_fraction: f64) {
+		if (depth as i32) < TM_NODE_MIN_DEPTH {
+			return;
+		}
+		self.soft_scale = (TM_NODE_BASE - best_move_fraction.clamp(0.0, 1.0)) * TM_NODE_MULT;
 	}
 
 	pub fn check_time(&self, search_data: &SearchData) -> bool {
