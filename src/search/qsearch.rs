@@ -1,15 +1,13 @@
-use crate::board::generate_moves::{AllMoves, CapturesOnly};
-use crate::params::QS_DELTA_MARGIN;
-use crate::types::move_list::MoveList;
-use crate::types::piece::PieceType;
-use crate::types::tt::Bound;
 use crate::{
+	board::generate_moves::{AllMoves, CapturesOnly},
+	params,
 	search::{
 		move_ordering::{CAPTURE_VALUE, OrderedMoves},
 		search_types::SearchData,
 		{NodeType, NonPV},
 	},
 	types::{MAX_PLY, moves::Move, score::Score},
+	types::{move_list::MoveList, piece::PieceType, tt::Bound},
 };
 use std::sync::atomic::Ordering;
 
@@ -107,7 +105,7 @@ pub fn qsearch<NODE: NodeType>(
 		if !in_check {
 			let see_score = move_entry.score() - CAPTURE_VALUE;
 			// SEE pruning: skip captures that lose material outright.
-			if see_score < 0 {
+			if see_score < params::QS_SEE_PRUNE_SCORE {
 				continue;
 			}
 
@@ -119,7 +117,7 @@ pub fn qsearch<NODE: NodeType>(
 			};
 
 			let captured_value: i32 = captured_type.value();
-			if stand_pat + captured_value + QS_DELTA_MARGIN < alpha {
+			if stand_pat + captured_value + params::QS_DELTA_MARGIN < alpha {
 				continue;
 			}
 		}
@@ -153,7 +151,12 @@ pub fn qsearch<NODE: NodeType>(
 		Bound::Upper
 	};
 
-	search_data.shared_data.tt.store(hash, best_move, 0, best_score, bound, ply);
+	let depth_score = if in_check { -1 } else { 0 };
+
+	search_data
+		.shared_data
+		.tt
+		.store(hash, best_move, depth_score, best_score, bound, ply);
 
 	best_score
 }
