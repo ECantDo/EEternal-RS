@@ -2,6 +2,7 @@ use crate::board::generate_moves::{AllMoves, CapturesOnly};
 use crate::params::QS_DELTA_MARGIN;
 use crate::types::move_list::MoveList;
 use crate::types::piece::PieceType;
+use crate::types::tt::Bound;
 use crate::{
 	search::{
 		move_ordering::{CAPTURE_VALUE, OrderedMoves},
@@ -37,6 +38,12 @@ pub fn qsearch<NODE: NodeType>(
 		return 0;
 	}
 
+	let hash = search_data.board.hash();
+	let tt_probe = search_data.shared_data.tt.probe(hash, 0, alpha, beta, ply);
+	if let Some(score) = tt_probe.score {
+		return score;
+	}
+
 	if search_data.time_manager.check_time(search_data)
 		|| search_data.shared_data.stop.load(Ordering::Relaxed)
 	{
@@ -45,7 +52,9 @@ pub fn qsearch<NODE: NodeType>(
 
 	let in_check = search_data.board.in_check();
 
+	let alpha_orig = alpha;
 	let stand_pat: i32;
+
 	if in_check {
 		stand_pat = Score::mated_in(ply);
 	} else {
@@ -55,6 +64,10 @@ pub fn qsearch<NODE: NodeType>(
 		stand_pat = (raw_eval + correction).clamp(-Score::MATE_IN_MAX + 1, Score::MATE_IN_MAX - 1);
 
 		if stand_pat >= beta {
+			search_data
+				.shared_data
+				.tt
+				.store(hash, Move::NONE, 0, stand_pat, Bound::Lower, ply);
 			return stand_pat;
 		}
 		if stand_pat > alpha {
@@ -82,8 +95,10 @@ pub fn qsearch<NODE: NodeType>(
 	}
 
 	let mut best_score: i32 = stand_pat;
+	let mut best_move: Move = Move::NONE;
+
 	let mut ordered_moves = OrderedMoves::new(&mut move_list);
-	ordered_moves.score_moves(search_data, Move::NONE, ply);
+	ordered_moves.score_moves(search_data, tt_probe.best_move, ply);
 
 	for move_entry in ordered_moves {
 		let mv = move_entry.mv();
@@ -118,14 +133,27 @@ pub fn qsearch<NODE: NodeType>(
 		}
 		if score > best_score {
 			best_score = score;
-		}
-		if score > alpha {
-			alpha = score;
-		}
-		if alpha >= beta {
-			break;
+			best_move = mv;
+
+			if score > alpha {
+				alpha = score;
+
+				if alpha >= beta {
+					break;
+				}
+			}
 		}
 	}
+
+	let bound = if best_score >= beta {
+		Bound::Lower
+	} else if best_score > alpha_orig {
+		Bound::Exact
+	} else {
+		Bound::Upper
+	};
+
+	search_data.shared_data.tt.store(hash, best_move, 0, best_score, bound, ply);
 
 	best_score
 }
