@@ -31,9 +31,9 @@ use crate::{
 	board::Board,
 	types::{
 		MAX_PLY, UP_DIR,
+		bitboard::Bitboard,
 		color::Color,
 		moves::Move,
-		bitboard::Bitboard,
 		piece::{Piece, PieceType},
 		square::Square,
 	},
@@ -334,9 +334,16 @@ mod forward {
 	pub(super) fn index(persp: Color, piece: Piece, square: Square, slot: KingSlot) -> usize {
 		let (piece, square) = match persp {
 			Color::White => (piece, square),
-			Color::Black => (Piece::new(!piece.color(), piece.piece_type()), square.flip_rank()),
+			Color::Black => (
+				Piece::new(!piece.color(), piece.piece_type()),
+				square.flip_rank(),
+			),
 		};
-		let square = if slot.flip { square.flip_file() } else { square };
+		let square = if slot.flip {
+			square.flip_file()
+		} else {
+			square
+		};
 		slot.offset + feature_index(piece, square)
 	}
 
@@ -382,7 +389,6 @@ mod forward {
 			scalar::rows::<H>(input.as_ptr(), out, out, params, add, sub);
 		}
 	}
-
 
 	// ---- fused updates: `out = input + added - removed`, in one pass over the accumulator ----
 
@@ -509,7 +515,6 @@ mod forward {
 				}
 			}
 		}
-
 
 		// Fused updates. Wrapping math like the SIMD versions: an intermediate sum may overflow i16,
 		// the final value is still right.
@@ -654,7 +659,12 @@ mod forward {
 			}
 		}
 
-		fn add_sub_half<const H: usize>(out: &mut [i16; H], input: &[i16; H], w_add: &[i16; H], w_sub: &[i16; H]) {
+		fn add_sub_half<const H: usize>(
+			out: &mut [i16; H],
+			input: &[i16; H],
+			w_add: &[i16; H],
+			w_sub: &[i16; H],
+		) {
 			for i in (0..H).step_by(8) {
 				unsafe {
 					let acc = load(input.as_ptr().add(i));
@@ -699,7 +709,8 @@ mod forward {
 					let add2 = load(w_add2.as_ptr().add(i));
 					let sub1 = load(w_sub1.as_ptr().add(i));
 					let sub2 = load(w_sub2.as_ptr().add(i));
-					let res = i16x8_sub(i16x8_add(acc, i16x8_add(add1, add2)), i16x8_add(sub1, sub2));
+					let res =
+						i16x8_sub(i16x8_add(acc, i16x8_add(add1, add2)), i16x8_add(sub1, sub2));
 					store(out.as_mut_ptr().add(i), res);
 				}
 			}
@@ -727,8 +738,20 @@ mod forward {
 			sub2: (usize, usize),
 		) {
 			let w = &params.input_weights;
-			add_sub2_half(&mut out.white, &input.white, &w[add.0], &w[sub1.0], &w[sub2.0]);
-			add_sub2_half(&mut out.black, &input.black, &w[add.1], &w[sub1.1], &w[sub2.1]);
+			add_sub2_half(
+				&mut out.white,
+				&input.white,
+				&w[add.0],
+				&w[sub1.0],
+				&w[sub2.0],
+			);
+			add_sub2_half(
+				&mut out.black,
+				&input.black,
+				&w[add.1],
+				&w[sub1.1],
+				&w[sub2.1],
+			);
 		}
 
 		pub fn add2_sub2<const H: usize>(
@@ -741,8 +764,22 @@ mod forward {
 			sub2: (usize, usize),
 		) {
 			let w = &params.input_weights;
-			add2_sub2_half(&mut out.white, &input.white, &w[add1.0], &w[add2.0], &w[sub1.0], &w[sub2.0]);
-			add2_sub2_half(&mut out.black, &input.black, &w[add1.1], &w[add2.1], &w[sub1.1], &w[sub2.1]);
+			add2_sub2_half(
+				&mut out.white,
+				&input.white,
+				&w[add1.0],
+				&w[add2.0],
+				&w[sub1.0],
+				&w[sub2.0],
+			);
+			add2_sub2_half(
+				&mut out.black,
+				&input.black,
+				&w[add1.1],
+				&w[add2.1],
+				&w[sub1.1],
+				&w[sub2.1],
+			);
 		}
 
 		/// `sum(clamp(v)^2 * w)` as `dot(v, v * w)`, same as the AVX2 `screlu_dot` (see there for why `v * w` fits)
@@ -814,10 +851,16 @@ mod forward {
 				for i in (0..H).step_by(16) {
 					let mut v = _mm256_loadu_si256(input.add(i) as *const __m256i);
 					for &a in add {
-						v = _mm256_add_epi16(v, _mm256_loadu_si256(w[a].as_ptr().add(i) as *const __m256i));
+						v = _mm256_add_epi16(
+							v,
+							_mm256_loadu_si256(w[a].as_ptr().add(i) as *const __m256i),
+						);
 					}
 					for &s in sub {
-						v = _mm256_sub_epi16(v, _mm256_loadu_si256(w[s].as_ptr().add(i) as *const __m256i));
+						v = _mm256_sub_epi16(
+							v,
+							_mm256_loadu_si256(w[s].as_ptr().add(i) as *const __m256i),
+						);
 					}
 					_mm256_storeu_si256(out1.add(i) as *mut __m256i, v);
 					_mm256_storeu_si256(out2.add(i) as *mut __m256i, v);
@@ -902,7 +945,6 @@ mod forward {
 				}
 			}
 		}
-
 
 		// Fused wrappers: each feature is (white index, black index), see `forward::indices`
 		pub unsafe fn add_sub<const H: usize>(
@@ -1054,9 +1096,19 @@ impl MoveDelta {
 		if mv.is_castling() {
 			let rook = board.castling_rook_squares(piece.color(), mv.flag());
 			// `to` can be the castling rook's square in Chess960: nothing's captured
-			Self { mv, piece, captured: Piece::None, rook }
+			Self {
+				mv,
+				piece,
+				captured: Piece::None,
+				rook,
+			}
 		} else {
-			Self { mv, piece, captured: board.get_piece_on_square(mv.to()), rook: (Square::None, Square::None) }
+			Self {
+				mv,
+				piece,
+				captured: board.get_piece_on_square(mv.to()),
+				rook: (Square::None, Square::None),
+			}
 		}
 	}
 
@@ -1076,10 +1128,20 @@ impl MoveDelta {
 		if mv.is_castling() {
 			let (rook_from, rook_to) = self.rook;
 			let rook = Piece::new(stm, PieceType::Rook);
-			([(piece, to), (rook, rook_to)], 2, [(piece, from), (rook, rook_from)], 2)
+			(
+				[(piece, to), (rook, rook_to)],
+				2,
+				[(piece, from), (rook, rook_from)],
+				2,
+			)
 		} else if mv.is_en_passant() {
 			let captured_pawn = Piece::new(!stm, PieceType::Pawn);
-			([(piece, to); 2], 1, [(piece, from), (captured_pawn, to.shift(-UP_DIR[stm]))], 2)
+			(
+				[(piece, to); 2],
+				1,
+				[(piece, from), (captured_pawn, to.shift(-UP_DIR[stm]))],
+				2,
+			)
 		} else {
 			let final_piece = if mv.is_promotion() {
 				Piece::new(stm, mv.promotion_piece_type())
@@ -1087,7 +1149,12 @@ impl MoveDelta {
 				piece
 			};
 			if mv.is_capture() {
-				([(final_piece, to); 2], 1, [(piece, from), (self.captured, to)], 2)
+				(
+					[(final_piece, to); 2],
+					1,
+					[(piece, from), (self.captured, to)],
+					2,
+				)
 			} else {
 				([(final_piece, to); 2], 1, [(piece, from); 2], 1)
 			}
@@ -1141,7 +1208,14 @@ impl<const H: usize> FinnyTable<H> {
 	}
 
 	/// `persp`'s accumulator half for `board`, with its king in `slot`, into `out`.
-	fn refresh(&mut self, params: &Arc<NNUEParams<H>>, board: &Board, persp: Color, slot: KingSlot, out: &mut [i16; H]) {
+	fn refresh(
+		&mut self,
+		params: &Arc<NNUEParams<H>>,
+		board: &Board,
+		persp: Color,
+		slot: KingSlot,
+		out: &mut [i16; H],
+	) {
 		if !self.params.as_ref().is_some_and(|p| Arc::ptr_eq(p, params)) {
 			self.clear(params);
 		}
@@ -1214,8 +1288,20 @@ impl<const H: usize> Network<H> {
 		// Each perspective from its king slot's Finny entry, fixing up only the pieces that changed since
 		let slots = king_slots(board);
 		let entry = &mut self.stack[self.index];
-		self.finny.refresh(&params, board, Color::White, slots[0], &mut entry.accumulator.white);
-		self.finny.refresh(&params, board, Color::Black, slots[1], &mut entry.accumulator.black);
+		self.finny.refresh(
+			&params,
+			board,
+			Color::White,
+			slots[0],
+			&mut entry.accumulator.white,
+		);
+		self.finny.refresh(
+			&params,
+			board,
+			Color::Black,
+			slots[1],
+			&mut entry.accumulator.black,
+		);
 
 		entry.accurate = true;
 		entry.slots = slots;
@@ -1297,7 +1383,13 @@ impl<const H: usize> Network<H> {
 	/// A king changed slot since `last_accurate`: that perspective's half comes from the Finny table, and the other
 	/// half (if its king didn't move to another slot) is replayed from `last_accurate` in one pass over all the plies'
 	/// changes. The plies in between stay inaccurate and get rebuilt the same way if search comes back to them.
-	fn refresh_sides(&mut self, params: &Arc<NNUEParams<H>>, board: &Board, last_accurate: usize, refresh: [bool; 2]) {
+	fn refresh_sides(
+		&mut self,
+		params: &Arc<NNUEParams<H>>,
+		board: &Board,
+		last_accurate: usize,
+		refresh: [bool; 2],
+	) {
 		let index = self.index;
 		let slots = king_slots(board);
 		let (before, after) = self.stack.split_at_mut(index);
@@ -1629,7 +1721,10 @@ mod tests {
 	fn forced_net_ignores_set_net() {
 		let _guard = NET_LOCK.lock().unwrap();
 		assert!(try_init_embedded());
-		let board = Board::parse_fen_string("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1").unwrap();
+		let board = Board::parse_fen_string(
+			"r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+		)
+		.unwrap();
 		let eval_with = |global: NetSize, forced: Option<NetSize>| {
 			set_net(global);
 			let mut nnue = NNUE::new();
@@ -1637,7 +1732,10 @@ mod tests {
 			nnue.reset(&board);
 			nnue.evaluate(&board)
 		};
-		let (big, small) = (eval_with(NetSize::Big, None), eval_with(NetSize::Small, None));
+		let (big, small) = (
+			eval_with(NetSize::Big, None),
+			eval_with(NetSize::Small, None),
+		);
 		assert_ne!(big, small, "the two nets should disagree on this position");
 		assert_eq!(eval_with(NetSize::Small, Some(NetSize::Big)), big);
 		assert_eq!(eval_with(NetSize::Big, Some(NetSize::Small)), small);

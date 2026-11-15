@@ -1,4 +1,5 @@
 use crate::board::generate_moves::{AllMoves, CapturesOnly};
+use crate::params::QS_DELTA_MARGIN;
 use crate::types::move_list::MoveList;
 use crate::types::piece::PieceType;
 use crate::{
@@ -9,7 +10,6 @@ use crate::{
 	},
 	types::{MAX_PLY, moves::Move, score::Score},
 };
-use crate::params::QS_DELTA_MARGIN;
 use std::sync::atomic::Ordering;
 
 pub fn qsearch<NODE: NodeType>(
@@ -23,7 +23,10 @@ pub fn qsearch<NODE: NodeType>(
 	debug_assert!(-Score::INF <= alpha && alpha < beta && beta <= Score::INF);
 	// debug_assert!(NODE::PV || alpha == beta - 1);
 
-	search_data.shared_data.nodes.increment(search_data.thread_id);
+	search_data
+		.shared_data
+		.nodes
+		.increment(search_data.thread_id);
 	search_data.sel_depth = search_data.sel_depth.max(ply as usize + 1);
 
 	if alpha >= beta {

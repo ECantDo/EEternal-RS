@@ -27,7 +27,8 @@ pub const STANDARD_CASTLING_MASK: [u8; 64] = {
 };
 
 /// The castling rooks' starting squares in standard chess, [color][kingside, queenside]
-pub const STANDARD_CASTLING_ROOKS: [[Square; 2]; Color::NUM] = [[Square::H1, Square::A1], [Square::H8, Square::A8]];
+pub const STANDARD_CASTLING_ROOKS: [[Square; 2]; Color::NUM] =
+	[[Square::H1, Square::A1], [Square::H8, Square::A8]];
 
 impl CastlingDirections {
 	pub const DIRECTIONS: [[Self; 2]; 2] = [
@@ -123,7 +124,11 @@ impl Castling {
 			}
 			if board.is_chess960() {
 				let file = (b'a' + board.castling_rook(kind) as u8 % 8) as char;
-				result.push(if color == Color::White { file.to_ascii_uppercase() } else { file });
+				result.push(if color == Color::White {
+					file.to_ascii_uppercase()
+				} else {
+					file
+				});
 			} else {
 				result.push(symbol);
 			}

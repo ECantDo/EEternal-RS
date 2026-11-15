@@ -185,7 +185,11 @@ mod tests {
 		let captures = board.generate_all_legal_moves::<CapturesOnly>();
 		let quiets = board.generate_all_legal_moves::<QuietsOnly>();
 
-		assert_eq!(all.len(), captures.len() + quiets.len(), "split size, {board}");
+		assert_eq!(
+			all.len(),
+			captures.len() + quiets.len(),
+			"split size, {board}"
+		);
 		for entry in &captures {
 			assert!(entry.mv().is_capture(), "quiet in CapturesOnly, {board}");
 		}
@@ -195,7 +199,10 @@ mod tests {
 
 		let legal: Vec<Move> = (&all).into_iter().map(|e| e.mv()).collect();
 		for entry in (&captures).into_iter().chain(&quiets) {
-			assert!(legal.contains(&entry.mv()), "split move not in AllMoves, {board}");
+			assert!(
+				legal.contains(&entry.mv()),
+				"split move not in AllMoves, {board}"
+			);
 		}
 
 		for raw in 0..=u16::MAX {

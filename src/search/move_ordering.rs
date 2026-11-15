@@ -234,10 +234,14 @@ impl MovePicker {
 
 					for i in self.noisy_end..self.moves.len() {
 						let mv = self.moves.get(i).mv();
-						self.moves
-							.set_score(i, search_data.score_quiet_move(
-								mv, search_data.board.get_piece_on_square(mv.from()), self.ply
-							));
+						self.moves.set_score(
+							i,
+							search_data.score_quiet_move(
+								mv,
+								search_data.board.get_piece_on_square(mv.from()),
+								self.ply,
+							),
+						);
 					}
 				}
 				Stage::Quiet => {

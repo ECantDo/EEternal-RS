@@ -1,6 +1,6 @@
-use crate::search::search_types::{SearchData, SharedData};
 use crate::params::*;
 use crate::platform::Instant;
+use crate::search::search_types::{SearchData, SharedData};
 use crate::types::moves::Move;
 // use crate::types::score::Score; // only the score drop TM (off) needs it
 use std::time::Duration;
@@ -19,7 +19,13 @@ pub enum Limits {
 const TIME_OVERHEAD_MS: u64 = 3;
 
 /// Soft bound multiplier by how many iterations in a row the best move has stayed the same (0 = it just changed)
-const TM_STABILITY: [f64; 5] = [TM_STABILITY_0, TM_STABILITY_1, TM_STABILITY_2, TM_STABILITY_3, TM_STABILITY_4];
+const TM_STABILITY: [f64; 5] = [
+	TM_STABILITY_0,
+	TM_STABILITY_1,
+	TM_STABILITY_2,
+	TM_STABILITY_3,
+	TM_STABILITY_4,
+];
 
 #[derive(Clone)]
 pub struct TimeManager {
@@ -51,8 +57,8 @@ impl TimeManager {
 			Limits::Fischer(main, inc) => {
 				let inc_time: f64 = TM_INC_SCALE * inc as f64;
 
-				let soft_scale =
-					TM_SOFT_BASE - TM_SOFT_AMPLITUDE * (TM_SOFT_DECAY * fullmove_number as f64).exp();
+				let soft_scale = TM_SOFT_BASE
+					- TM_SOFT_AMPLITUDE * (TM_SOFT_DECAY * fullmove_number as f64).exp();
 				let hard_scale: f64 = TM_HARD_SCALE;
 
 				let soft_bound =
@@ -110,7 +116,13 @@ impl TimeManager {
 	///
 	/// Shallow iterations are too noisy to judge, so the scale stays 1 until TM_NODE_MIN_DEPTH (the stability
 	/// count is still kept from depth 1).
-	pub fn update_scale(&mut self, depth: usize, best_move: Move, _score: i32, best_move_fraction: f64) {
+	pub fn update_scale(
+		&mut self,
+		depth: usize,
+		best_move: Move,
+		_score: i32,
+		best_move_fraction: f64,
+	) {
 		self.stability = if best_move == self.prev_best {
 			(self.stability + 1).min(TM_STABILITY.len() - 1)
 		} else {
@@ -142,7 +154,10 @@ impl TimeManager {
 			Limits::Infinite | Limits::Depth(_) | Limits::Mate(_) => false,
 			Limits::Nodes(maximum) => search_data.shared_data.nodes.count() > maximum,
 			// Don't constantly check time ... let it search ~2k nodes first
-			_ => search_data.thread_nodes() & 2047 == 2047 && self.start_time.elapsed() >= self.hard_bound,
+			_ => {
+				search_data.thread_nodes() & 2047 == 2047
+					&& self.start_time.elapsed() >= self.hard_bound
+			}
 		}
 	}
 

@@ -154,20 +154,18 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 		// Node TM: spend less time when the best move took most of this thread's effort, more when it didn't
 		let best_nodes = search_data.root_nodes[root_index(search_data.root_move.mv)];
 		let total_nodes = search_data.thread_nodes().max(1);
-		search_data
-			.time_manager
-			.update_scale(
-				root_depth,
-				search_data.root_move.mv,
-				search_data.root_move.score,
-				best_nodes as f64 / total_nodes as f64,
-			);
+		search_data.time_manager.update_scale(
+			root_depth,
+			search_data.root_move.mv,
+			search_data.root_move.score,
+			best_nodes as f64 / total_nodes as f64,
+		);
 
 		if search_data
 			.time_manager
 			.soft_limit_exceeded(&*search_data.shared_data)
 			|| search_data.shared_data.stop.load(Ordering::Relaxed)
-			// || single_reply
+		// || single_reply
 		{
 			break;
 		}
@@ -478,7 +476,11 @@ fn search<Node: NodeType>(
 		}
 
 		// Node TM: count how much effort each root move takes
-		let root_nodes_before = if Node::ROOT { search_data.thread_nodes() } else { 0 };
+		let root_nodes_before = if Node::ROOT {
+			search_data.thread_nodes()
+		} else {
+			0
+		};
 
 		search_data.make_move(mv);
 
@@ -566,7 +568,8 @@ fn search<Node: NodeType>(
 		search_data.undo_move(mv);
 
 		if Node::ROOT {
-			search_data.root_nodes[root_index(mv)] += search_data.thread_nodes() - root_nodes_before;
+			search_data.root_nodes[root_index(mv)] +=
+				search_data.thread_nodes() - root_nodes_before;
 		}
 
 		// Basically checking if the search ended

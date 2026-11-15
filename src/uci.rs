@@ -209,7 +209,8 @@ impl Uci {
 			search_data.time_manager = TimeManager::new(Limits::Infinite, 0, 0);
 		}
 		// TODO : Figure out overhead (guessing 15ms)
-		self.threads.main_thread().time_manager = TimeManager::new(limits, self.board.full_move_number(), 15);
+		self.threads.main_thread().time_manager =
+			TimeManager::new(limits, self.board.full_move_number(), 15);
 
 		let mv = self.threads.execute_searches();
 		crate::outln!("bestmove {}", self.board.move_to_uci(mv));
@@ -263,7 +264,8 @@ impl Uci {
 			crate::outln!("info string resized TT to {} mb", parsed_value);
 		} else if name.eq_ignore_ascii_case("UCI_Chess960") {
 			self.chess960 = value.eq_ignore_ascii_case("true");
-			self.board.set_chess960(self.chess960 || self.board.is_chess960());
+			self.board
+				.set_chess960(self.chess960 || self.board.is_chess960());
 		} else if name.eq_ignore_ascii_case("Threads") {
 			match value.parse::<usize>() {
 				Ok(n) if (1..=ThreadPool::available_threads()).contains(&n) => {
@@ -370,7 +372,9 @@ fn parse_uci_move(board: &mut Board, uci: &str) -> Option<MoveEntry> {
 	});
 
 	let legal = board.generate_all_legal_moves::<AllMoves>();
-	let promo_ok = |mv: crate::types::moves::Move| !mv.is_promotion() || Some(mv.promotion_piece_type()) == promo;
+	let promo_ok = |mv: crate::types::moves::Move| {
+		!mv.is_promotion() || Some(mv.promotion_piece_type()) == promo
+	};
 	let exact = legal.into_iter().find(|entry| {
 		let mv = entry.mv();
 		mv.from() == from && mv.to() == to && !mv.is_castling() && promo_ok(mv)
@@ -380,7 +384,10 @@ fn parse_uci_move(board: &mut Board, uci: &str) -> Option<MoveEntry> {
 			let mv = entry.mv();
 			mv.is_castling()
 				&& mv.from() == from
-				&& (mv.to() == to || board.castling_rook_squares(board.side_to_move(), mv.flag()).0 == to)
+				&& (mv.to() == to
+					|| board
+						.castling_rook_squares(board.side_to_move(), mv.flag())
+						.0 == to)
 		})
 	})
 }

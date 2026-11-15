@@ -8,9 +8,9 @@ use crate::types::{
 	Rank,
 	bitboard::Bitboard,
 	castling::{Castling, CastlingDirections, STANDARD_CASTLING_MASK, STANDARD_CASTLING_ROOKS},
-	moves::{Move, MoveFlag},
 	color::Color,
 	hash_keys::HashKeys,
+	moves::{Move, MoveFlag},
 	piece::{Piece, PieceType},
 	square::Square,
 };
@@ -101,7 +101,8 @@ impl Board {
 
 	/// The castling rook's starting square for these rights (whether or not they're still held)
 	pub const fn castling_rook(&self, kind: CastlingDirections) -> Square {
-		self.castling_rooks[(kind as u8 >= CastlingDirections::BlackKingside as u8) as usize][kind.side()]
+		self.castling_rooks[(kind as u8 >= CastlingDirections::BlackKingside as u8) as usize]
+			[kind.side()]
 	}
 
 	/// Where the castling rook starts and ends up for `color` castling with `flag`
@@ -114,7 +115,11 @@ impl Board {
 	/// (e1h1) in Chess960. Any position of the same game works (the castling rooks don't change).
 	pub fn move_to_uci(&self, mv: Move) -> String {
 		if self.chess960 && mv.is_castling() {
-			let color = if mv.from().get_rank() == Rank::R1 { Color::White } else { Color::Black };
+			let color = if mv.from().get_rank() == Rank::R1 {
+				Color::White
+			} else {
+				Color::Black
+			};
 			let (rook, _) = self.castling_rook_squares(color, mv.flag());
 			format!("{}{}", mv.from(), rook)
 		} else {

@@ -8,12 +8,12 @@ use crate::{
 		PAWN_START, UP_DIR,
 		bitboard::Bitboard,
 		castling::CastlingDirections,
-		variant::{Chess960, Standard, Variant},
 		color::Color,
 		move_list::MoveList,
 		moves::{Move, MoveFlag},
 		piece::PieceType,
 		square::Square,
+		variant::{Chess960, Standard, Variant},
 	},
 };
 
@@ -183,7 +183,10 @@ impl super::Board {
 				let (king_to, rook_to) = (kind.king_square(), kind.rook_square());
 				// Everything the king and rook pass over or land on is empty, apart from the two of them
 				let others = occ ^ king.to_bitboard() ^ rook.to_bitboard();
-				let path = between(king, king_to) | king_to.to_bitboard() | between(rook, rook_to) | rook_to.to_bitboard();
+				let path = between(king, king_to)
+					| king_to.to_bitboard()
+					| between(rook, rook_to)
+					| rook_to.to_bitboard();
 				if (path & others).not_empty() {
 					continue;
 				}
@@ -193,11 +196,17 @@ impl super::Board {
 				}
 				// ...including one our rook was shielding along the back rank (enemy rook a1, our rook b1, king
 				// to c1): the threats were worked out with the rook still there
-				let sliders = self.colored_pieces(!stm, PieceType::Rook) | self.colored_pieces(!stm, PieceType::Queen);
-				if (get_rook_attacks(king_to, others | rook_to.to_bitboard()) & sliders).not_empty() {
+				let sliders = self.colored_pieces(!stm, PieceType::Rook)
+					| self.colored_pieces(!stm, PieceType::Queen);
+				if (get_rook_attacks(king_to, others | rook_to.to_bitboard()) & sliders).not_empty()
+				{
 					continue;
 				}
-				let flag = if kind.side() == 0 { MoveFlag::CastleKingside } else { MoveFlag::CastleQueenside };
+				let flag = if kind.side() == 0 {
+					MoveFlag::CastleKingside
+				} else {
+					MoveFlag::CastleQueenside
+				};
 				ml.push(Move::new(king, king_to, flag));
 			}
 			return;

@@ -92,22 +92,33 @@ impl Board {
 	fn parse_castling(&mut self, field: &str) -> Result<(), String> {
 		let mut castling = Castling::default();
 		for chr in field.chars().filter(|&c| c != '-') {
-			let color = if chr.is_ascii_uppercase() { Color::White } else { Color::Black };
+			let color = if chr.is_ascii_uppercase() {
+				Color::White
+			} else {
+				Color::Black
+			};
 			if self.colored_pieces(color, PieceType::King).is_empty() {
 				return Err(format!("Castling rights {chr} without a king"));
 			}
 			let king = self.king_square(color);
 			let home = HOME_RANK[color] as u8;
 			if king.get_rank() as u8 != home {
-				return Err(format!("Castling rights {chr} with the king off its back rank"));
+				return Err(format!(
+					"Castling rights {chr} with the king off its back rank"
+				));
 			}
 			let king_file = king as u8 % 8;
 			let rooks = self.colored_pieces(color, PieceType::Rook);
 			let on_home = |file: u8| Square::get_board_square(home, file);
 			let rook = match chr.to_ascii_lowercase() {
-				'k' => (king_file + 1..8).rev().map(on_home).find(|&sq| rooks.contains(sq)),
+				'k' => (king_file + 1..8)
+					.rev()
+					.map(on_home)
+					.find(|&sq| rooks.contains(sq)),
 				'q' => (0..king_file).map(on_home).find(|&sq| rooks.contains(sq)),
-				file @ 'a'..='h' => Some(on_home(file as u8 - b'a')).filter(|&sq| rooks.contains(sq)),
+				file @ 'a'..='h' => {
+					Some(on_home(file as u8 - b'a')).filter(|&sq| rooks.contains(sq))
+				}
 				_ => return Err(format!("Invalid castling rights {chr}")),
 			}
 			.ok_or(format!("No rook for castling rights {chr}"))?;
@@ -118,7 +129,10 @@ impl Board {
 
 		self.castling_mask = [0b1111; Square::NUM];
 		for color in Color::ALL {
-			for (side, kind) in CastlingDirections::DIRECTIONS[color].into_iter().enumerate() {
+			for (side, kind) in CastlingDirections::DIRECTIONS[color]
+				.into_iter()
+				.enumerate()
+			{
 				if !castling.is_allowed(kind) {
 					continue;
 				}

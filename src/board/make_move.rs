@@ -115,7 +115,8 @@ impl Board {
 		self.board_state
 			.hash_keys
 			.toggle_castling(self.board_state.castling);
-		self.board_state.castling.raw &= self.castling_mask[from as usize] & self.castling_mask[to as usize];
+		self.board_state.castling.raw &=
+			self.castling_mask[from as usize] & self.castling_mask[to as usize];
 		self.board_state
 			.hash_keys
 			.toggle_castling(self.board_state.castling);

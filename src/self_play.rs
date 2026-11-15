@@ -36,8 +36,9 @@ use crate::{
 	board::{Board, generate_moves::AllMoves},
 	nnue::NetSize,
 	search::{
-		NoOutput, start_search,
+		NoOutput,
 		search_types::{SearchData, SharedData},
+		start_search,
 	},
 	time_manager::{Limits, TimeManager},
 	types::{color::Color, moves::Move, score::Score, square::Square},
@@ -74,7 +75,11 @@ pub enum Pairing {
 
 impl Pairing {
 	/// `datagen_adversarial` builds default to big vs small (the client runs `datagen` without a mode)
-	const DEFAULT: Pairing = if cfg!(feature = "datagen_adversarial") { Pairing::BigVsSmall } else { Pairing::SelfPlay };
+	const DEFAULT: Pairing = if cfg!(feature = "datagen_adversarial") {
+		Pairing::BigVsSmall
+	} else {
+		Pairing::SelfPlay
+	};
 
 	fn parse(s: &str) -> Option<Self> {
 		match s {
@@ -96,7 +101,11 @@ pub enum Openings {
 
 impl Openings {
 	/// `datagen_dfrc` builds default to DFRC (the client runs `datagen` without a mode)
-	const DEFAULT: Openings = if cfg!(feature = "datagen_dfrc") { Openings::Dfrc } else { Openings::Standard };
+	const DEFAULT: Openings = if cfg!(feature = "datagen_dfrc") {
+		Openings::Dfrc
+	} else {
+		Openings::Standard
+	};
 
 	fn parse(s: &str) -> Option<Self> {
 		match s {
@@ -122,7 +131,18 @@ fn chess960_back_rank(mut n: usize) -> [u8; 8] {
 	};
 	place(&mut rank, n % 6, b'Q');
 	n /= 6;
-	const KNIGHTS: [(usize, usize); 10] = [(0, 1), (0, 2), (0, 3), (0, 4), (1, 2), (1, 3), (1, 4), (2, 3), (2, 4), (3, 4)];
+	const KNIGHTS: [(usize, usize); 10] = [
+		(0, 1),
+		(0, 2),
+		(0, 3),
+		(0, 4),
+		(1, 2),
+		(1, 3),
+		(1, 4),
+		(2, 3),
+		(2, 4),
+		(3, 4),
+	];
 	let (a, b) = KNIGHTS[n];
 	place(&mut rank, b, b'N'); // the later one first, so the earlier one's index still counts the same squares
 	place(&mut rank, a, b'N');
@@ -135,7 +155,13 @@ fn chess960_back_rank(mut n: usize) -> [u8; 8] {
 /// A DFRC start position: white's back rank from Chess960 position `white`, black's from `black`, Shredder-FEN castling
 fn dfrc_fen(white: usize, black: usize) -> String {
 	let (w, b) = (chess960_back_rank(white), chess960_back_rank(black));
-	let rooks = |rank: &[u8; 8]| (0..8).rev().filter(|&f| rank[f] == b'R').map(|f| (b'a' + f as u8) as char).collect::<String>();
+	let rooks = |rank: &[u8; 8]| {
+		(0..8)
+			.rev()
+			.filter(|&f| rank[f] == b'R')
+			.map(|f| (b'a' + f as u8) as char)
+			.collect::<String>()
+	};
 	format!(
 		"{}/pppppppp/8/8/8/8/PPPPPPPP/{} w {}{} - 0 1",
 		String::from_utf8(b.to_ascii_lowercase()).unwrap(),
@@ -179,7 +205,8 @@ pub fn move_to_viri(mv: Move, board: &Board) -> ViriMove {
 		ViriMove::new_with_flags(from, sq(mv.to()), MoveFlags::EnPassant)
 	} else if mv.is_promotion() {
 		// Same order on both sides: Pawn, Knight, Bishop, Rook, Queen
-		let piece = ViriPieceType::new(mv.promotion_piece_type() as u8).expect("bad promotion piece");
+		let piece =
+			ViriPieceType::new(mv.promotion_piece_type() as u8).expect("bad promotion piece");
 		ViriMove::new_with_promo(from, sq(mv.to()), piece)
 	} else {
 		ViriMove::new(from, sq(mv.to()))
@@ -187,7 +214,10 @@ pub fn move_to_viri(mv: Move, board: &Board) -> ViriMove {
 }
 
 fn legal_moves(board: &Board) -> Vec<Move> {
-	(&board.generate_all_legal_moves::<AllMoves>()).into_iter().map(|entry| entry.mv()).collect()
+	(&board.generate_all_legal_moves::<AllMoves>())
+		.into_iter()
+		.map(|entry| entry.mv())
+		.collect()
 }
 
 /// A fixed-node search with no output, like `bench`. Returns the best move and its score from the
@@ -218,7 +248,11 @@ fn game_ply(board: &Board) -> usize {
 
 /// Startpos (or a random DFRC position) plus a few random moves, played on both boards (the engine's and viriformat's).
 /// `None` if a random move ran into mate/stalemate or the position came out too lopsided.
-fn random_opening(rng: &mut Rng, search_data: &mut SearchData, openings: Openings) -> Option<(Board, ViriBoard)> {
+fn random_opening(
+	rng: &mut Rng,
+	search_data: &mut SearchData,
+	openings: Openings,
+) -> Option<(Board, ViriBoard)> {
 	let mut viri = ViriBoard::new();
 	let mut board = match openings {
 		Openings::Standard => {
@@ -242,7 +276,11 @@ fn random_opening(rng: &mut Rng, search_data: &mut SearchData, openings: Opening
 		}
 		let mv = moves[rng.below(moves.len() as u64) as usize];
 		// Doubles as a check on move_to_viri: viriformat refuses an illegal move
-		assert!(viri.make_move_simple(move_to_viri(mv, &board)), "viriformat rejected {}", mv.to_uci());
+		assert!(
+			viri.make_move_simple(move_to_viri(mv, &board)),
+			"viriformat rejected {}",
+			mv.to_uci()
+		);
 		board.make_move(mv);
 	}
 
@@ -255,7 +293,11 @@ fn random_opening(rng: &mut Rng, search_data: &mut SearchData, openings: Opening
 
 /// Plays one game from `board` and records every move with its white-relative eval.
 /// `search` plays the side to move (one search state, or the one whose turn it is).
-fn play_game(mut board: Board, start: &ViriBoard, mut search: impl FnMut(&Board) -> (Move, i32)) -> Game {
+fn play_game(
+	mut board: Board,
+	start: &ViriBoard,
+	mut search: impl FnMut(&Board) -> (Move, i32),
+) -> Game {
 	let mut game = Game::new(start);
 	let mut win_streak = 0;
 	let mut draw_streak = 0;
@@ -288,14 +330,21 @@ fn play_game(mut board: Board, start: &ViriBoard, mut search: impl FnMut(&Board)
 		let white_score = white_relative(score, stm);
 
 		// Mate scores don't fit an i16 eval; clamp them, the training filter (max_eval) drops them
-		game.add_move(move_to_viri(mv, &board), white_score.clamp(-32000, 32000) as i16);
+		game.add_move(
+			move_to_viri(mv, &board),
+			white_score.clamp(-32000, 32000) as i16,
+		);
 		board.make_move(mv);
 
 		// Adjudication. A mate score isn't trained on (the filter drops it), so once both sides' searches agree on the
 		// mate the game ends there instead of playing it out
 		let mate = score.abs() >= Score::MATE_IN_MAX;
 		let winner = white_score.signum();
-		mate_streak = if mate && (mate_streak == 0 || winner == mate_winner) { mate_streak + 1 } else { u32::from(mate) };
+		mate_streak = if mate && (mate_streak == 0 || winner == mate_winner) {
+			mate_streak + 1
+		} else {
+			u32::from(mate)
+		};
 		mate_winner = winner;
 		if mate_streak >= MATE_ADJ_PLIES {
 			break if white_score > 0 {
@@ -304,7 +353,11 @@ fn play_game(mut board: Board, start: &ViriBoard, mut search: impl FnMut(&Board)
 				GameOutcome::BlackWin(WinType::Adjudication)
 			};
 		}
-		win_streak = if !mate && white_score.abs() >= WIN_ADJ_EVAL { win_streak + 1 } else { 0 };
+		win_streak = if !mate && white_score.abs() >= WIN_ADJ_EVAL {
+			win_streak + 1
+		} else {
+			0
+		};
 		draw_streak = if game.len() >= DRAW_ADJ_MIN_PLY && white_score.abs() <= DRAW_ADJ_EVAL {
 			draw_streak + 1
 		} else {
@@ -339,8 +392,17 @@ fn searcher(net: Option<NetSize>) -> SearchData {
 	search_data
 }
 
-fn worker(id: usize, nodes: u64, games: u64, path: String, pairing: Pairing, openings: Openings) -> std::io::Result<u64> {
-	let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+fn worker(
+	id: usize,
+	nodes: u64,
+	games: u64,
+	path: String,
+	pairing: Pairing,
+	openings: Openings,
+) -> std::io::Result<u64> {
+	let seed = SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.map_or(0, |d| d.as_nanos() as u64);
 	let mut rng = Rng::new(seed ^ (id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
 	let mut out = BufWriter::new(File::create(&path)?);
 	let mut positions = 0;
@@ -373,10 +435,26 @@ fn worker(id: usize, nodes: u64, games: u64, path: String, pairing: Pairing, ope
 			}
 		};
 		// Big vs small: the big net takes white in odd games, black in even ones
-		let big_color = if n % 2 == 1 { Color::White } else { Color::Black };
+		let big_color = if n % 2 == 1 {
+			Color::White
+		} else {
+			Color::Black
+		};
 		let game = play_game(board, &viri, |board| {
-			let i = if searchers.len() == 1 || board.side_to_move() == big_color { 0 } else { 1 };
-			search(&mut searchers[i], board, if game_ply(board) < TRAIN_MIN_PLY { (nodes / PRE_TRAIN_NODES_DIV).max(1) } else { nodes })
+			let i = if searchers.len() == 1 || board.side_to_move() == big_color {
+				0
+			} else {
+				1
+			};
+			search(
+				&mut searchers[i],
+				board,
+				if game_ply(board) < TRAIN_MIN_PLY {
+					(nodes / PRE_TRAIN_NODES_DIV).max(1)
+				} else {
+					nodes
+				},
+			)
 		});
 		positions += game.len() as u64;
 		game.serialise_into(&mut out)?;
@@ -403,7 +481,9 @@ pub fn run(args: &[&str]) {
 		} else if let Some(o) = Openings::parse(m) {
 			openings = o;
 		} else {
-			println!("info string datagen: modes are self / adversarial and standard / dfrc, not {m}");
+			println!(
+				"info string datagen: modes are self / adversarial and standard / dfrc, not {m}"
+			);
 			return;
 		}
 	}
@@ -414,8 +494,14 @@ pub fn run(args: &[&str]) {
 		Pairing::SelfPlay => "self-play",
 		Pairing::BigVsSmall => "big (1024) vs small (512) net",
 	};
-	let start = if openings == Openings::Dfrc { ", DFRC openings" } else { "" };
-	println!("info string datagen: {threads} threads x {games} games at {nodes} nodes, {who}{start} -> {prefix}_<n>.vf");
+	let start = if openings == Openings::Dfrc {
+		", DFRC openings"
+	} else {
+		""
+	};
+	println!(
+		"info string datagen: {threads} threads x {games} games at {nodes} nodes, {who}{start} -> {prefix}_<n>.vf"
+	);
 
 	let handles: Vec<_> = (0..threads)
 		.map(|id| {
@@ -450,15 +536,25 @@ mod tests {
 			assert!(seen.insert(rank), "position {n} repeats");
 			let file = |p: u8| rank.iter().position(|&c| c == p).unwrap();
 			let rooks: Vec<usize> = (0..8).filter(|&f| rank[f] == b'R').collect();
-			assert!(rooks[0] < file(b'K') && file(b'K') < rooks[1], "{n}: king not between the rooks");
+			assert!(
+				rooks[0] < file(b'K') && file(b'K') < rooks[1],
+				"{n}: king not between the rooks"
+			);
 			let bishops: Vec<usize> = (0..8).filter(|&f| rank[f] == b'B').collect();
-			assert_ne!(bishops[0] % 2, bishops[1] % 2, "{n}: bishops on the same colour");
+			assert_ne!(
+				bishops[0] % 2,
+				bishops[1] % 2,
+				"{n}: bishops on the same colour"
+			);
 		}
 	}
 
 	#[test]
 	fn dfrc_positions_load() {
-		assert_eq!(dfrc_fen(518, 518), "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w HAha - 0 1");
+		assert_eq!(
+			dfrc_fen(518, 518),
+			"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w HAha - 0 1"
+		);
 		let mut rng = Rng::new(7);
 		for _ in 0..200 {
 			let fen = dfrc_fen(rng.below(960) as usize, rng.below(960) as usize);

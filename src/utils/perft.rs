@@ -109,7 +109,11 @@ pub fn perft_test() {
 		};
 		crate::outln!(
 			"Result: {} \t Depth: {} \t Time: {:?} ms \t nps: {} \t {}",
-			result, test.depth, duration, nps, success
+			result,
+			test.depth,
+			duration,
+			nps,
+			success
 		);
 	}
 	let duration = test_start.elapsed().as_millis();

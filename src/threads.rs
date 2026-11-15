@@ -215,7 +215,10 @@ impl ReceiverHandle<'_> {
 impl Drop for ReceiverHandle<'_> {
 	fn drop(&mut self) {
 		// When the receiver handle is dropped, we ensure that we have received something.
-		assert!(self.received, "ReceiverHandle was dropped without receiving a value");
+		assert!(
+			self.received,
+			"ReceiverHandle was dropped without receiving a value"
+		);
 	}
 }
 
@@ -232,7 +235,10 @@ impl<'scope, 'env> ScopeExt<'scope, 'env> for Scope<'scope, 'env> {
 	{
 		// Safety: This file is structured such that threads never hold the data longer than is permissible.
 		let f = unsafe {
-			std::mem::transmute::<Box<dyn FnOnce() + Send + 'scope>, Box<dyn FnOnce() + Send + 'static>>(Box::new(f))
+			std::mem::transmute::<
+				Box<dyn FnOnce() + Send + 'scope>,
+				Box<dyn FnOnce() + Send + 'static>,
+			>(Box::new(f))
 		};
 
 		// Reset the completion flag before sending the task
@@ -260,7 +266,10 @@ impl<'scope, 'env> ScopeExt<'scope, 'env> for Scope<'scope, 'env> {
 fn make_worker_thread() -> WorkerThread {
 	let (sender, receiver) = make_work_channel();
 	let handle = std::thread::spawn(move || receiver.run());
-	WorkerThread { handle, comms: sender }
+	WorkerThread {
+		handle,
+		comms: sender,
+	}
 }
 
 /// The next idle Web Worker picks up the receiving end (in `worker_loop`)
@@ -272,7 +281,9 @@ fn make_worker_thread() -> WorkerThread {
 }
 
 fn make_worker_threads(num_threads: usize) -> Vec<WorkerThread> {
-	std::iter::repeat_with(make_worker_thread).take(num_threads).collect()
+	std::iter::repeat_with(make_worker_thread)
+		.take(num_threads)
+		.collect()
 }
 
 /// Each thread's `SearchData` is made on that thread, so its memory starts out near it
@@ -286,7 +297,8 @@ fn make_thread_data(shared: Arc<SharedData>, worker_threads: &[WorkerThread]) ->
 				let shared = Arc::clone(&shared);
 				let join_handle = scope.spawn_into(
 					move || {
-						tx.send(Box::new(SearchData::for_thread(shared, index))).unwrap();
+						tx.send(Box::new(SearchData::for_thread(shared, index)))
+							.unwrap();
 					},
 					worker,
 				);
