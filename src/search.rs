@@ -3,7 +3,7 @@ use crate::{
 	history::noisy_key,
 	params::*,
 	search::{
-		move_ordering::MovePicker,
+		move_ordering::{MovePicker, score_noisy},
 		qsearch::qsearch,
 		search_types::{LMR_TABLE, SearchData},
 	},
@@ -370,7 +370,7 @@ fn search<Node: NodeType>(
 		let hist = if is_quiet {
 			search_data.score_quiet_move(mv, moved_piece, ply)
 		} else {
-			0
+			score_noisy(search_data, mv)
 		};
 
 		let mut se_ext: Option<i32> = None;
@@ -457,7 +457,8 @@ fn search<Node: NodeType>(
 			&& !mv.is_promotion()
 			&& best_score > -Score::MATE_IN_MAX
 			&& depth <= QFP_MAX_DEPTH
-			&& static_eval + QFP_BASE + QFP_DEPTH_MULT * depth <= alpha
+			&& static_eval + QFP_BASE + QFP_DEPTH_MULT * depth + hist / QFP_HIST_DIV <= alpha
+		// TODO: Hist 3
 		{
 			picker.skip_quiets();
 			continue;

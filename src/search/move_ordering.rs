@@ -86,7 +86,7 @@ impl<'a> Iterator for OrderedMoves<'a> {
 	}
 }
 
-fn score_noisy(search_data: &SearchData, mv: Move) -> i32 {
+pub fn score_noisy(search_data: &SearchData, mv: Move) -> i32 {
 	let my_side = search_data.board.side_to_move();
 	let threats = search_data.board.attacks_by_color(!my_side);
 
