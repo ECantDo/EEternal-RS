@@ -1,8 +1,9 @@
+use crate::search::move_ordering::{score_noisy, CAPTURE_VALUE, NEGATIVE_SEE_CAPTURE_VALUE};
 use crate::{
 	board::generate_moves::{AllMoves, CapturesOnly},
 	params,
 	search::{
-		move_ordering::{CAPTURE_VALUE, OrderedMoves},
+		move_ordering::OrderedMoves,
 		search_types::SearchData,
 		{NodeType, NonPV},
 	},
@@ -10,7 +11,6 @@ use crate::{
 	types::{move_list::MoveList, piece::PieceType, tt::Bound},
 };
 use std::sync::atomic::Ordering;
-use crate::search::move_ordering::NEGATIVE_SEE_CAPTURE_VALUE;
 
 pub fn qsearch<NODE: NodeType>(
 	search_data: &mut SearchData,
@@ -103,16 +103,15 @@ pub fn qsearch<NODE: NodeType>(
 		let mv = move_entry.mv();
 
 		// Don't prune when in check ; must search all positions
-		if !in_check {
-			let move_score = move_entry.score();
-			let see_score = if move_score >= CAPTURE_VALUE {
-				move_score - CAPTURE_VALUE // Good bucket - also handles the TT move - never pruned
-			} else {
-				move_score - NEGATIVE_SEE_CAPTURE_VALUE
-			};
+		// also don't prune TT
+		if !in_check && mv != tt_probe.best_move {
+			let hist = score_noisy(search_data, mv);
+
+			// let move_score = move_entry.score();
+			let see_score = search_data.board.see(mv);
 
 			// SEE pruning: skip captures that lose material outright.
-			if see_score < params::QS_SEE_PRUNE_SCORE {
+			if see_score + hist * params::QS_SEE_HIST_MULT / 1024 < params::QS_SEE_PRUNE_SCORE {
 				continue;
 			}
 
