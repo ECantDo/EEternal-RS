@@ -105,13 +105,11 @@ pub fn qsearch<NODE: NodeType>(
 		// Don't prune when in check ; must search all positions
 		// also don't prune TT
 		if !in_check && mv != tt_probe.best_move {
-			let hist = score_noisy(search_data, mv);
-
 			// let move_score = move_entry.score();
-			let see_score = search_data.board.see(mv);
+			let see_score = move_entry.score() - CAPTURE_VALUE;
 
 			// SEE pruning: skip captures that lose material outright.
-			if see_score + hist * params::QS_SEE_HIST_MULT / 1024 < params::QS_SEE_PRUNE_SCORE {
+			if see_score < 0 {
 				continue;
 			}
 
