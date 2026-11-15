@@ -86,8 +86,8 @@ pub struct SearchData {
 	pub sel_depth: usize,
 	// Pawn specific corrections
 	pub pawn_correction_history: CorrectionHistory,
-	// Non-pawn corrections, one table per piece colour
-	pub non_pawn_correction_history: [CorrectionHistory; 2],
+	// Non-pawns corrections
+	pub correction_history: CorrectionHistory,
 
 	pub killers: Killers,
 	pub nnue: NNUE,
@@ -118,7 +118,7 @@ impl SearchData {
 			completed_depth: 0,
 			sel_depth: 0,
 			pawn_correction_history: CorrectionHistory::default(),
-			non_pawn_correction_history: Default::default(),
+			correction_history: CorrectionHistory::default(),
 			killers: Killers::default(),
 			nnue,
 			noisy_history: NoisyHistory::default(),
@@ -141,9 +141,7 @@ impl SearchData {
 		self.completed_depth = 0;
 		self.sel_depth = 0;
 		self.pawn_correction_history.clear();
-		for table in &mut self.non_pawn_correction_history {
-			table.clear();
-		}
+		self.correction_history.clear();
 		self.killers = Killers::default();
 		self.nnue.reset(&self.board);
 		self.noisy_history.clear();
@@ -167,9 +165,11 @@ impl SearchData {
 	pub fn correction(&self) -> i32 {
 		let stm = self.board.side_to_move();
 		(self.pawn_correction_history.get(stm, self.board.pawn_key())
-			+ self.non_pawn_correction_history[Color::White]
+			+ self
+				.correction_history
 				.get(stm, self.board.non_pawn_key(Color::White))
-			+ self.non_pawn_correction_history[Color::Black]
+			+ self
+				.correction_history
 				.get(stm, self.board.non_pawn_key(Color::Black)))
 			/ CORRHIST_DIV
 	}
@@ -181,8 +181,8 @@ impl SearchData {
 		let white_key = self.board.non_pawn_key(Color::White);
 		let black_key = self.board.non_pawn_key(Color::Black);
 		self.pawn_correction_history.update(stm, pawn_key, bonus);
-		self.non_pawn_correction_history[Color::White].update(stm, white_key, bonus);
-		self.non_pawn_correction_history[Color::Black].update(stm, black_key, bonus);
+		self.correction_history.update(stm, white_key, bonus);
+		self.correction_history.update(stm, black_key, bonus);
 	}
 
 	pub fn evaluate(&mut self) -> i32 {

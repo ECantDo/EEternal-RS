@@ -133,7 +133,7 @@ pub struct CorrectionHistory {
 impl CorrectionHistory {
 	// SIZE = entries per side to move (2^16)
 	// bytes = 2 (stm) * SIZE * 2 (i16) = 256 KiB per table
-	// So 768 KiB for the pawn table and the two non-pawn tables (one per colour)
+	// So 512 KiB for the pawn and non-pawn tables
 	const SIZE: usize = 1 << 16;
 	const MASK: usize = Self::SIZE - 1;
 	const MAX_HISTORY: i32 = crate::params::CORRHIST_MAX;
