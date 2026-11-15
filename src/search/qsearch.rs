@@ -104,8 +104,13 @@ pub fn qsearch<NODE: NodeType>(
 
 		// Don't prune when in check ; must search all positions
 		if !in_check {
-			let see_score = search_data.board.see(mv);
-
+			let move_score = move_entry.score();
+			let see_score = if move_score >= CAPTURE_VALUE {
+				move_score - CAPTURE_VALUE // Good bucket - also handles the TT move - never pruned
+			} else {
+				move_score - NEGATIVE_SEE_CAPTURE_VALUE
+			};
+			
 			// SEE pruning: skip captures that lose material outright.
 			if see_score < params::QS_SEE_PRUNE_SCORE {
 				continue;
