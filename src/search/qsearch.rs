@@ -10,6 +10,7 @@ use crate::{
 	types::{move_list::MoveList, piece::PieceType, tt::Bound},
 };
 use std::sync::atomic::Ordering;
+use crate::search::move_ordering::NEGATIVE_SEE_CAPTURE_VALUE;
 
 pub fn qsearch<NODE: NodeType>(
 	search_data: &mut SearchData,
@@ -103,7 +104,13 @@ pub fn qsearch<NODE: NodeType>(
 
 		// Don't prune when in check ; must search all positions
 		if !in_check {
-			let see_score = move_entry.score() - CAPTURE_VALUE;
+			let move_score = move_entry.score();
+			let see_score = if move_score >= CAPTURE_VALUE {
+				move_score - CAPTURE_VALUE // Good bucket - also handles the TT move - never pruned
+			} else {
+				move_score - NEGATIVE_SEE_CAPTURE_VALUE
+			};
+
 			// SEE pruning: skip captures that lose material outright.
 			if see_score < params::QS_SEE_PRUNE_SCORE {
 				continue;
@@ -151,12 +158,10 @@ pub fn qsearch<NODE: NodeType>(
 		Bound::Upper
 	};
 
-	let depth_score = if in_check { -1 } else { 0 };
-
 	search_data
 		.shared_data
 		.tt
-		.store(hash, best_move, depth_score, best_score, bound, ply);
+		.store(hash, best_move, 0, best_score, bound, ply);
 
 	best_score
 }
