@@ -110,7 +110,7 @@ pub fn qsearch<NODE: NodeType>(
 			} else {
 				move_score - NEGATIVE_SEE_CAPTURE_VALUE
 			};
-			
+
 			// SEE pruning: skip captures that lose material outright.
 			if see_score < params::QS_SEE_PRUNE_SCORE {
 				continue;
