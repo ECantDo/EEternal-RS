@@ -1,4 +1,4 @@
-use crate::search::move_ordering::{score_noisy, CAPTURE_VALUE, NEGATIVE_SEE_CAPTURE_VALUE};
+use crate::search::move_ordering::CAPTURE_VALUE;
 use crate::{
 	board::generate_moves::{AllMoves, CapturesOnly},
 	params,
@@ -52,15 +52,28 @@ pub fn qsearch<NODE: NodeType>(
 	let in_check = search_data.board.in_check();
 
 	let alpha_orig = alpha;
-	let stand_pat: i32;
+	let mut stand_pat: i32;
 
 	if in_check {
 		stand_pat = Score::mated_in(ply);
 	} else {
 		let raw_eval = search_data.evaluate();
+
 		// /32 failed SPRT (-33 with the fail-low fix), /64 passed
 		let correction: i32 = search_data.correction();
 		stand_pat = (raw_eval + correction).clamp(-Score::MATE_IN_MAX + 1, Score::MATE_IN_MAX - 1);
+
+		if tt_probe.depth != -1 {
+			if tt_probe.bound == Bound::Lower {
+				if tt_probe.tt_score > stand_pat {
+					stand_pat = tt_probe.tt_score;
+				}
+			} else {
+				if tt_probe.tt_score < stand_pat {
+					stand_pat = tt_probe.tt_score;
+				}
+			}
+		}
 
 		if stand_pat >= beta {
 			search_data
