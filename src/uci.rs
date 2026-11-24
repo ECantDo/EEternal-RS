@@ -140,6 +140,7 @@ impl Uci {
 					ThreadPool::available_threads()
 				);
 				crate::outln!("option name UCI_Chess960 type check default false");
+				crate::outln!("option name UCI_ShowWDL type check default false");
 				crate::outln!("uciok");
 			}
 			"isready" => crate::outln!("readyok"),
@@ -266,6 +267,10 @@ impl Uci {
 			self.chess960 = value.eq_ignore_ascii_case("true");
 			self.board
 				.set_chess960(self.chess960 || self.board.is_chess960());
+		} else if name.eq_ignore_ascii_case("UCI_ShowWDL") {
+			self.shared_data
+				.show_wdl
+				.store(value.eq_ignore_ascii_case("true"), Ordering::Relaxed);
 		} else if name.eq_ignore_ascii_case("Threads") {
 			match value.parse::<usize>() {
 				Ok(n) if (1..=ThreadPool::available_threads()).contains(&n) => {

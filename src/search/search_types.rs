@@ -5,7 +5,7 @@ use crate::history::{ContinuationHistory, CorrectionHistory};
 use crate::params::CORRHIST_DIV;
 use crate::settings::Settings;
 use crate::types::color::Color;
-use crate::types::piece::Piece;
+use crate::types::piece::{Piece, PieceType};
 use crate::types::score::ScoreType;
 use crate::types::square::Square;
 use crate::{
@@ -51,6 +51,8 @@ pub struct SharedData {
 	pub nodes: NodeCounter,
 	pub stop: AtomicBool,
 	pub tt: TranspositionTable,
+	/// UCI_ShowWDL: info lines also carry "wdl w d l"
+	pub show_wdl: AtomicBool,
 }
 
 impl SharedData {
@@ -65,6 +67,7 @@ impl SharedData {
 			nodes: NodeCounter::new(threads),
 			stop: AtomicBool::new(false),
 			tt: TranspositionTable::new(Settings::DEFAULT_TT_SIZE_MB),
+			show_wdl: AtomicBool::new(false),
 		}
 	}
 
@@ -269,6 +272,15 @@ impl SearchData {
 			));
 		} else {
 			uci_out.push_str(&format!("score cp {} ", Score::to_display_cp(self.root_move.score)));
+		}
+
+		if self.shared_data.show_wdl.load(Ordering::Relaxed) {
+			let material = (self.board.pieces(PieceType::Pawn).popcount()
+				+ 3 * (self.board.pieces(PieceType::Knight).popcount() + self.board.pieces(PieceType::Bishop).popcount())
+				+ 5 * self.board.pieces(PieceType::Rook).popcount()
+				+ 9 * self.board.pieces(PieceType::Queen).popcount()) as i32;
+			let (w, d, l) = Score::to_wdl(self.root_move.score, material);
+			uci_out.push_str(&format!("wdl {} {} {} ", w, d, l));
 		}
 
 		uci_out.push_str(&format!("nodes {} ", nodes));

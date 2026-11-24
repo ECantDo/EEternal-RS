@@ -22,6 +22,26 @@ impl Score {
 		(score * 100 + score.signum() * Self::NORMALIZE_TO_PAWN / 2) / Self::NORMALIZE_TO_PAWN
 	}
 
+	/// UCI_ShowWDL: win / draw / loss per mille for an internal score, from the WDL fit of the iter 1-4 data
+	/// (Stockfish's model: a and b cubic in material / 58, material = pawns 1, minors 3, rooks 5, queens 9)
+	pub fn to_wdl(score: ScoreType, material: i32) -> (i32, i32, i32) {
+		if score >= Self::MATE_IN_MAX {
+			return (1000, 0, 0);
+		}
+		if score <= -Self::MATE_IN_MAX {
+			return (0, 0, 1000);
+		}
+		const AS: [f64; 4] = [-677.242, 1962.493, -1954.987, 866.572];
+		const BS: [f64; 4] = [-144.067, 308.239, -139.487, 164.280];
+		let m = material.clamp(17, 78) as f64 / 58.0;
+		let a = ((AS[0] * m + AS[1]) * m + AS[2]) * m + AS[3];
+		let b = ((BS[0] * m + BS[1]) * m + BS[2]) * m + BS[3];
+		let v = score as f64;
+		let w = (1000.0 / (1.0 + ((a - v) / b).exp())).round() as i32;
+		let l = (1000.0 / (1.0 + ((a + v) / b).exp())).round() as i32;
+		(w, 1000 - w - l, l)
+	}
+
 	pub fn score_to_mate_moves(score: ScoreType) -> ScoreType {
 		let dst: ScoreType = Self::MATE - score.abs();
 		let moves: ScoreType = (dst + 1) / 2;
