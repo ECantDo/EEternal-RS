@@ -268,7 +268,7 @@ impl SearchData {
 				Score::score_to_mate_moves(self.root_move.score)
 			));
 		} else {
-			uci_out.push_str(&format!("score cp {} ", self.root_move.score));
+			uci_out.push_str(&format!("score cp {} ", Score::to_display_cp(self.root_move.score)));
 		}
 
 		uci_out.push_str(&format!("nodes {} ", nodes));

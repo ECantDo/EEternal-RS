@@ -15,6 +15,13 @@ impl Score {
 		(ply as ScoreType) - Self::MATE
 	}
 
+	// Internal eval at which the WDL fit (iter 1-4 data, 58 material) gives a 50% win; UCI output shows that as +100
+	pub const NORMALIZE_TO_PAWN: ScoreType = 197;
+
+	pub fn to_display_cp(score: ScoreType) -> ScoreType {
+		(score * 100 + score.signum() * Self::NORMALIZE_TO_PAWN / 2) / Self::NORMALIZE_TO_PAWN
+	}
+
 	pub fn score_to_mate_moves(score: ScoreType) -> ScoreType {
 		let dst: ScoreType = Self::MATE - score.abs();
 		let moves: ScoreType = (dst + 1) / 2;
