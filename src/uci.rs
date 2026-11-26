@@ -141,6 +141,7 @@ impl Uci {
 				);
 				crate::outln!("option name UCI_Chess960 type check default false");
 				crate::outln!("option name UCI_ShowWDL type check default false");
+				crate::outln!("option name MultiPV type spin default 1 min 1 max 256");
 				crate::outln!("uciok");
 			}
 			"isready" => crate::outln!("readyok"),
@@ -267,6 +268,9 @@ impl Uci {
 			self.chess960 = value.eq_ignore_ascii_case("true");
 			self.board
 				.set_chess960(self.chess960 || self.board.is_chess960());
+		} else if name.eq_ignore_ascii_case("MultiPV") {
+			let n = value.parse::<usize>().unwrap_or(1).clamp(1, 256);
+			self.shared_data.multi_pv.store(n, Ordering::Relaxed);
 		} else if name.eq_ignore_ascii_case("UCI_ShowWDL") {
 			self.shared_data
 				.show_wdl

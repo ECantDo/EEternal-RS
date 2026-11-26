@@ -53,6 +53,8 @@ pub struct SharedData {
 	pub tt: TranspositionTable,
 	/// UCI_ShowWDL: info lines also carry "wdl w d l"
 	pub show_wdl: AtomicBool,
+	/// MultiPV: how many best lines to search and report (1 = normal search)
+	pub multi_pv: AtomicUsize,
 }
 
 impl SharedData {
@@ -68,6 +70,7 @@ impl SharedData {
 			stop: AtomicBool::new(false),
 			tt: TranspositionTable::new(Settings::DEFAULT_TT_SIZE_MB),
 			show_wdl: AtomicBool::new(false),
+			multi_pv: AtomicUsize::new(1),
 		}
 	}
 
@@ -104,6 +107,8 @@ pub struct SearchData {
 	pub continuation_history: ContinuationHistory,
 	/// Nodes this thread spent under each root move this search (index `search::root_index`), for node TM
 	pub root_nodes: Box<[u64; 4096]>,
+	/// MultiPV: root moves already taken by earlier lines at this depth, skipped at the root (empty for line 1)
+	pub root_excluded: Vec<Move>,
 }
 
 impl SearchData {
@@ -133,6 +138,7 @@ impl SearchData {
 			stack: SearchStack::default(),
 			continuation_history: ContinuationHistory::default(),
 			root_nodes: Box::new([0; 4096]),
+			root_excluded: Vec::new(),
 		}
 	}
 
@@ -256,30 +262,32 @@ impl SearchData {
 	}
 
 	pub fn to_uci_info(&self) -> String {
+		self.line_uci_info(&self.root_move, 1)
+	}
+
+	/// One "info" line for a root line (MultiPV index `multipv`, from 1)
+	pub fn line_uci_info(&self, line: &RootMove, multipv: usize) -> String {
 		let time_ms = self.elapsed_ms();
 		let nodes = self.nodes();
 		let nps: u128 = (nodes as u128) * 1_000_000 / self.elapsed_us().max(1);
+		let material = (self.board.pieces(PieceType::Pawn).popcount()
+			+ 3 * (self.board.pieces(PieceType::Knight).popcount() + self.board.pieces(PieceType::Bishop).popcount())
+			+ 5 * self.board.pieces(PieceType::Rook).popcount()
+			+ 9 * self.board.pieces(PieceType::Queen).popcount()) as i32;
 
 		let mut uci_out = String::from(format!(
-			"info depth {} seldepth {} ",
-			self.completed_depth, self.sel_depth
+			"info depth {} seldepth {} multipv {} ",
+			self.completed_depth, self.sel_depth, multipv
 		));
 
-		if self.root_move.score.abs() >= Score::MATE_IN_MAX {
-			uci_out.push_str(&format!(
-				"score mate {} ",
-				Score::score_to_mate_moves(self.root_move.score)
-			));
+		if line.score.abs() >= Score::MATE_IN_MAX {
+			uci_out.push_str(&format!("score mate {} ", Score::score_to_mate_moves(line.score)));
 		} else {
-			uci_out.push_str(&format!("score cp {} ", Score::to_display_cp(self.root_move.score)));
+			uci_out.push_str(&format!("score cp {} ", Score::to_display_cp(line.score, material)));
 		}
 
 		if self.shared_data.show_wdl.load(Ordering::Relaxed) {
-			let material = (self.board.pieces(PieceType::Pawn).popcount()
-				+ 3 * (self.board.pieces(PieceType::Knight).popcount() + self.board.pieces(PieceType::Bishop).popcount())
-				+ 5 * self.board.pieces(PieceType::Rook).popcount()
-				+ 9 * self.board.pieces(PieceType::Queen).popcount()) as i32;
-			let (w, d, l) = Score::to_wdl(self.root_move.score, material);
+			let (w, d, l) = Score::to_wdl(line.score, material);
 			uci_out.push_str(&format!("wdl {} {} {} ", w, d, l));
 		}
 
@@ -291,8 +299,8 @@ impl SearchData {
 
 		uci_out.push_str(&format!("hashfull {} ", self.shared_data.tt.hashfull()));
 
-		uci_out.push_str(&format!("pv {}", self.board.move_to_uci(self.root_move.mv)));
-		for mv in self.root_move.pv.line() {
+		uci_out.push_str(&format!("pv {}", self.board.move_to_uci(line.mv)));
+		for mv in line.pv.line() {
 			uci_out.push_str(&format!(" {}", self.board.move_to_uci(*mv)));
 		}
 

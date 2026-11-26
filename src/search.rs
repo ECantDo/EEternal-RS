@@ -1,11 +1,11 @@
 use crate::{
-	// board::generate_moves::AllMoves, // only the single-reply TM (off) needs it
+	board::generate_moves::AllMoves,
 	history::noisy_key,
 	params::*,
 	search::{
 		move_ordering::{MovePicker, score_noisy},
 		qsearch::qsearch,
-		search_types::{LMR_TABLE, SearchData},
+		search_types::{LMR_TABLE, RootMove, SearchData},
 	},
 	time_manager::Limits,
 	types::{
@@ -93,62 +93,100 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 	// let single_reply = matches!(search_data.time_manager.limits(), Limits::Fischer(..) | Limits::Cyclic(..))
 	// 	&& search_data.board.generate_all_legal_moves::<AllMoves>().len() == 1;
 
-	let mut prev_score: i32 = 0;
+	// MultiPV: search this many root lines per depth, each excluding the moves of the lines before it
+	let lines_wanted = search_data
+		.shared_data
+		.multi_pv
+		.load(Ordering::Relaxed)
+		.min(search_data.board.generate_all_legal_moves::<AllMoves>().len())
+		.max(1);
+	let mut prev_scores: Vec<i32> = vec![0; lines_wanted];
+	let mut depth_lines: Vec<RootMove> = Vec::with_capacity(lines_wanted);
 
 	for root_depth in 1..=max_depth {
 		search_data.root_move.previous_score = search_data.root_move.score;
 		search_data.sel_depth = 0;
+		search_data.root_excluded.clear();
+		depth_lines.clear();
 
-		// ============ Aspiration Windows ============
-		// Search a narrow window around the last score, widening on fail high/low.
-		// Shallow depths are too noisy, so they use the full window.
-		let mut delta = ASP_DELTA;
-		let (mut alpha, mut beta) = if root_depth >= ASP_MIN_DEPTH {
-			(
-				(prev_score - delta).max(-Score::INF),
-				(prev_score + delta).min(Score::INF),
-			)
-		} else {
-			(-Score::INF, Score::INF)
-		};
-
-		let score = loop {
-			let score = search::<Root>(search_data, alpha, beta, root_depth as i32, 0, false);
-
-			if score.abs() >= Score::NONE || search_data.shared_data.stop.load(Ordering::Relaxed) {
-				break score;
+		for pv_idx in 0..lines_wanted {
+			if pv_idx > 0 {
+				search_data.root_excluded.push(depth_lines[pv_idx - 1].mv);
+				search_data.root_move = RootMove::default();
 			}
+			let prev_score = prev_scores[pv_idx];
 
-			if score <= alpha {
-				beta = (alpha + beta) / 2;
-				alpha = (score - delta).max(-Score::INF);
-			} else if score >= beta {
-				beta = (score + delta).min(Score::INF);
+			// ============ Aspiration Windows ============
+			// Search a narrow window around the last score, widening on fail high/low.
+			// Shallow depths are too noisy, so they use the full window.
+			let mut delta = ASP_DELTA;
+			let (mut alpha, mut beta) = if root_depth >= ASP_MIN_DEPTH {
+				(
+					(prev_score - delta).max(-Score::INF),
+					(prev_score + delta).min(Score::INF),
+				)
 			} else {
-				break score;
+				(-Score::INF, Score::INF)
+			};
+
+			let score = loop {
+				let score = search::<Root>(search_data, alpha, beta, root_depth as i32, 0, false);
+
+				if score.abs() >= Score::NONE || search_data.shared_data.stop.load(Ordering::Relaxed) {
+					break score;
+				}
+
+				if score <= alpha {
+					beta = (alpha + beta) / 2;
+					alpha = (score - delta).max(-Score::INF);
+				} else if score >= beta {
+					beta = (score + delta).min(Score::INF);
+				} else {
+					break score;
+				}
+
+				delta += delta / 2;
+				if delta > ASP_MAX_DELTA {
+					alpha = -Score::INF;
+					beta = Score::INF;
+				}
+			};
+
+			// A NONE-ish score means we bailed mid-search (time/stop). root_move
+			// already reflects the best move found before the cutoff, so just
+			// report it and go home.
+			if score.abs() >= Score::NONE || search_data.shared_data.stop.load(Ordering::Relaxed) {
+				if pv_idx > 0 {
+					// line 1 of this depth is complete: that's the move (its info was the last depth's lines)
+					search_data.root_move = depth_lines[0].clone();
+					search_data.root_excluded.clear();
+				} else if Display::DISPLAY {
+					crate::outln!("{}", search_data.to_uci_info());
+				}
+				return search_data.root_move.mv;
 			}
 
-			delta += delta / 2;
-			if delta > ASP_MAX_DELTA {
-				alpha = -Score::INF;
-				beta = Score::INF;
-			}
-		};
-
-		// A NONE-ish score means we bailed mid-search (time/stop). root_move
-		// already reflects the best move found before the cutoff, so just
-		// report it and go home.
-		if score.abs() >= Score::NONE || search_data.shared_data.stop.load(Ordering::Relaxed) {
-			if Display::DISPLAY {
-				crate::outln!("{}", search_data.to_uci_info());
-			}
-			return search_data.root_move.mv;
+			prev_scores[pv_idx] = score;
+			depth_lines.push(search_data.root_move.clone());
 		}
 
-		prev_score = score;
+		search_data.root_excluded.clear();
+		if lines_wanted > 1 {
+			// a later line can come out ahead of an earlier one (aspiration / instability): best first, like Stockfish
+			depth_lines.sort_by(|x, y| y.score.cmp(&x.score));
+			for (i, line) in depth_lines.iter().enumerate() {
+				prev_scores[i] = line.score;
+			}
+			let previous_score = search_data.root_move.previous_score;
+			search_data.root_move = depth_lines[0].clone();
+			search_data.root_move.previous_score = previous_score;
+		}
+
 		search_data.completed_depth = root_depth;
 		if Display::DISPLAY {
-			crate::outln!("{}", search_data.to_uci_info());
+			for (i, line) in depth_lines.iter().enumerate() {
+				crate::outln!("{}", search_data.line_uci_info(line, i + 1));
+			}
 		}
 
 		// Node TM: spend less time when the best move took most of this thread's effort, more when it didn't
@@ -361,6 +399,10 @@ fn search<Node: NodeType>(
 	while let Some(mv) = picker.next(search_data) {
 		// Skip the excluded move
 		if mv == excluded {
+			continue;
+		}
+		// MultiPV: moves an earlier line already took
+		if Node::ROOT && search_data.root_excluded.contains(&mv) {
 			continue;
 		}
 
@@ -701,7 +743,8 @@ fn search<Node: NodeType>(
 		return 0;
 	}
 
-	if excluded == Move::NONE {
+	// MultiPV lines after the first are searches with root moves left out: keep them out of the TT and histories
+	if excluded == Move::NONE && !(Node::ROOT && !search_data.root_excluded.is_empty()) {
 		// =============================================================================================
 		// TT Store
 		let bound = if best_score >= beta {
