@@ -112,7 +112,13 @@ pub fn qsearch<NODE: NodeType>(
 	let mut ordered_moves = OrderedMoves::new(&mut move_list);
 	ordered_moves.score_moves(search_data, tt_probe.best_move, ply);
 
+	let mut searched_moves: i32 = 0;
+
 	for move_entry in ordered_moves {
+		if !in_check && best_score > -Score::MATE_IN_MAX && searched_moves > params::QS_MAX_MOVES {
+			break;
+		}
+		searched_moves += 1;
 		let mv = move_entry.mv();
 
 		// Don't prune when in check ; must search all positions
