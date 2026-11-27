@@ -118,7 +118,6 @@ pub fn qsearch<NODE: NodeType>(
 		if !in_check && best_score > -Score::MATE_IN_MAX && searched_moves > params::QS_MAX_MOVES {
 			break;
 		}
-		searched_moves += 1;
 		let mv = move_entry.mv();
 
 		// Don't prune when in check ; must search all positions
@@ -145,6 +144,7 @@ pub fn qsearch<NODE: NodeType>(
 			}
 		}
 
+		searched_moves += 1;
 		search_data.make_move(mv);
 		let score = -qsearch::<NonPV>(search_data, -beta, -alpha, ply + 1);
 		search_data.undo_move(mv);
