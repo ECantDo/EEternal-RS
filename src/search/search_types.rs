@@ -2,7 +2,7 @@ mod search_stack;
 pub use search_stack::SearchStack;
 
 use crate::history::{ContinuationHistory, CorrectionHistory};
-use crate::params::CORRHIST_DIV;
+use crate::params;
 use crate::settings::Settings;
 use crate::types::color::Color;
 use crate::types::piece::{Piece, PieceType};
@@ -180,7 +180,7 @@ impl SearchData {
 			+ self
 				.correction_history
 				.get(stm, self.board.non_pawn_key(Color::Black)))
-			/ CORRHIST_DIV
+			/ params::CORRHIST_DIV
 	}
 
 	/// Moves all three corrections toward the search result

@@ -1,7 +1,7 @@
 use crate::{
 	board::generate_moves::AllMoves,
 	history::noisy_key,
-	params::*,
+	params,
 	search::{
 		move_ordering::{MovePicker, score_noisy},
 		qsearch::qsearch,
@@ -119,8 +119,8 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 			// ============ Aspiration Windows ============
 			// Search a narrow window around the last score, widening on fail high/low.
 			// Shallow depths are too noisy, so they use the full window.
-			let mut delta = ASP_DELTA;
-			let (mut alpha, mut beta) = if root_depth >= ASP_MIN_DEPTH {
+			let mut delta = params::ASP_DELTA;
+			let (mut alpha, mut beta) = if root_depth >= params::ASP_MIN_DEPTH {
 				(
 					(prev_score - delta).max(-Score::INF),
 					(prev_score + delta).min(Score::INF),
@@ -146,7 +146,7 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 				}
 
 				delta += delta / 2;
-				if delta > ASP_MAX_DELTA {
+				if delta > params::ASP_MAX_DELTA {
 					alpha = -Score::INF;
 					beta = Score::INF;
 				}
@@ -309,7 +309,7 @@ fn search<Node: NodeType>(
 	let improving: bool = improvement > 0;
 
 	// IIR
-	if depth >= IIR_MIN_DEPTH && tt_probe.best_move == Move::NONE && (Node::PV || cut_node) {
+	if depth >= params::IIR_MIN_DEPTH && tt_probe.best_move == Move::NONE && (Node::PV || cut_node) {
 		depth -= 1;
 	}
 
@@ -319,7 +319,7 @@ fn search<Node: NodeType>(
 	// Razoring
 	#[cfg(feature = "razoring")]
 	if !Node::PV && !in_check && alpha < 2048 && !tt_probe.best_move.is_quiet() {
-		if static_eval < alpha - RAZOR_BASE - RAZOR_DEPTH2_MULT * depth2 {
+		if static_eval < alpha - params::RAZOR_BASE - params::RAZOR_DEPTH2_MULT * depth2 {
 			return qsearch::<NonPV>(search_data, alpha, beta, ply);
 		}
 	}
@@ -328,11 +328,11 @@ fn search<Node: NodeType>(
 	// Reverse futility pruning
 	if !Node::PV
 		&& !in_check
-		&& static_eval - RFP_MARGIN * (depth - improving as i32) >= beta
-		&& depth <= RFP_MAX_DEPTH
+		&& static_eval - params::RFP_MARGIN * (depth - improving as i32) >= beta
+		&& depth <= params::RFP_MAX_DEPTH
 		&& beta.abs() < Score::MATE_IN_MAX
 	{
-		return lerp(static_eval, beta, RFP_LERP);
+		return lerp(static_eval, beta, params::RFP_LERP);
 	}
 
 	// =============================================================================================
@@ -340,12 +340,12 @@ fn search<Node: NodeType>(
 	if cut_node
 		&& !in_check
 		&& excluded == Move::NONE
-		&& depth >= NMP_MIN_DEPTH
+		&& depth >= params::NMP_MIN_DEPTH
 		&& (static_eval >= beta)
 		&& beta.abs() < Score::MATE_IN_MAX
 		&& search_data.board.has_non_pawn_material()
 	{
-		let r = NMP_BASE_REDUCTION + depth / NMP_DEPTH_DIV;
+		let r = params::NMP_BASE_REDUCTION + depth / params::NMP_DEPTH_DIV;
 		search_data.board.make_null_move();
 		search_data.stack[ply].moved_piece = Piece::None;
 		search_data.stack[ply].moved_to = Square::A1;
@@ -418,12 +418,12 @@ fn search<Node: NodeType>(
 		let mut se_ext: Option<i32> = None;
 		if !Node::ROOT && mv == tt_probe.best_move
 			&& search_data.stack[ply].excluded == Move::NONE // No current SE
-			&& depth >= SE_MIN_DEPTH
-			&& tt_probe.depth >= depth - SE_TT_DEPTH_MARGIN
+			&& depth >= params::SE_MIN_DEPTH
+			&& tt_probe.depth >= depth - params::SE_TT_DEPTH_MARGIN
 			&& matches!(tt_probe.bound, Bound::Lower | Bound::Exact)
 			&& tt_probe.tt_score.abs() < Score::MATE_IN_MAX
 		{
-			let singular_beta = tt_probe.tt_score - SE_BETA_MULT * depth;
+			let singular_beta = tt_probe.tt_score - params::SE_BETA_MULT * depth;
 			let singular_depth = (depth - 1) / 2;
 
 			search_data.stack[ply].excluded = mv;
@@ -443,7 +443,7 @@ fn search<Node: NodeType>(
 				return score;
 			}
 
-			if !Node::PV && depth < SE_DOUBLE_DEPTH && score < singular_beta - SE_DOUBLE_MARGIN {
+			if !Node::PV && depth < params::SE_DOUBLE_DEPTH && score < singular_beta - params::SE_DOUBLE_MARGIN {
 				se_ext = Some(2);
 			} else if score < singular_beta {
 				se_ext = Some(1);
@@ -463,14 +463,14 @@ fn search<Node: NodeType>(
 		// SEE Pruning
 		if !Node::ROOT // Doing things at the root is bad
 			&& best_score > -Score::MATE_IN_MAX // ah
-			&& depth <= SEE_PRUNE_MAX_DEPTH
+			&& depth <= params::SEE_PRUNE_MAX_DEPTH
 		// Only near the leaves where these types of moves would be bad to look at
 		// && !mv.is_quiet_promotion() // Sprt failed
 		{
 			let threshold = if is_quiet {
-				SEE_QUIET_MARGIN * depth
+				params::SEE_QUIET_MARGIN * depth
 			} else {
-				SEE_NOISY_MARGIN * depth2
+				params::SEE_NOISY_MARGIN * depth2
 			};
 			if search_data.board.see(mv) < threshold {
 				continue;
@@ -485,7 +485,7 @@ fn search<Node: NodeType>(
 			&& is_quiet
 			&& best_score > -Score::MATE_IN_MAX
 			&& !mv.is_promotion()
-			&& (moves_searched as i32) >= (LMP_BASE + depth2) / (1 + !improving as i32)
+			&& (moves_searched as i32) >= (params::LMP_BASE + depth2) / (1 + !improving as i32)
 		{
 			picker.skip_quiets();
 			continue;
@@ -498,8 +498,8 @@ fn search<Node: NodeType>(
 			&& is_quiet
 			&& !mv.is_promotion()
 			&& best_score > -Score::MATE_IN_MAX
-			&& depth <= QFP_MAX_DEPTH
-			&& static_eval + QFP_BASE + QFP_DEPTH_MULT * depth + hist / QFP_HIST_DIV <= alpha
+			&& depth <= params::QFP_MAX_DEPTH
+			&& static_eval + params::QFP_BASE + params::QFP_DEPTH_MULT * depth + hist / params::QFP_HIST_DIV <= alpha
 		// TODO: Hist 3
 		{
 			picker.skip_quiets();
@@ -512,8 +512,8 @@ fn search<Node: NodeType>(
 			&& !in_check
 			&& is_quiet
 			&& best_score > -Score::MATE_IN_MAX
-			&& depth <= HP_MAX_DEPTH
-			&& hist < -HP_MARGIN * depth
+			&& depth <= params::HP_MAX_DEPTH
+			&& hist < -params::HP_MARGIN * depth
 		{
 			continue;
 		}
@@ -543,16 +543,16 @@ fn search<Node: NodeType>(
 		// else if moved_piece.piece_type() == PieceType::Pawn && (mv.to().get_rank() == Rank::R7 || mv.to().get_rank() == Rank::R2){
 		// 	extentions = 1;
 		// }
-		if depth >= LMR_MIN_DEPTH && moves_searched >= LMR_MIN_MOVES {
+		if depth >= params::LMR_MIN_DEPTH && moves_searched >= params::LMR_MIN_MOVES {
 			// search the first 3 moves in full, then LMR <- SPSA now says 4
 			// Only do LMR when not in check? (might be better)
 			lmr_reductions = LMR_TABLE[depth as usize][moves_searched];
-			if moves_searched >= LMR_NOT_IMPROVING_MIN_MOVES {
-				lmr_reductions += LMR_NOT_IMPROVING * !improving as i32;
+			if moves_searched >= params::LMR_NOT_IMPROVING_MIN_MOVES {
+				lmr_reductions += params::LMR_NOT_IMPROVING * !improving as i32;
 			}
 
 			if is_quiet {
-				lmr_reductions -= hist * LMR_HIST_MULT / 1024;
+				lmr_reductions -= hist * params::LMR_HIST_MULT / 1024;
 			}
 
 			lmr_reductions /= 1024;
@@ -775,9 +775,9 @@ fn search<Node: NodeType>(
 			&& !(bound == Bound::Lower && best_score <= static_eval)
 			&& !(bound == Bound::Upper && best_score >= static_eval)
 		{
-			let bonus = (CORRHIST_BONUS_MULT * depth * (best_score - static_eval)
-				/ CORRHIST_BONUS_DIV)
-				.clamp(CORRHIST_BONUS_MIN, CORRHIST_BONUS_MAX);
+			let bonus = (params::CORRHIST_BONUS_MULT * depth * (best_score - static_eval)
+				/ params::CORRHIST_BONUS_DIV)
+				.clamp(params::CORRHIST_BONUS_MIN, params::CORRHIST_BONUS_MAX);
 			search_data.update_correction(bonus);
 		}
 	}
@@ -787,7 +787,7 @@ fn search<Node: NodeType>(
 
 /// like basically everything else, this needs tuning
 fn history_bonus(depth: i32) -> i32 {
-	(depth * depth * HISTORY_BONUS_MULT).min(HISTORY_BONUS_MAX)
+	(depth * depth * params::HISTORY_BONUS_MULT).min(params::HISTORY_BONUS_MAX)
 }
 
 /// `t` is in 1024ths: 0 gives `a`, 1024 gives `b`

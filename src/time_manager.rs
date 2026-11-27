@@ -1,4 +1,4 @@
-use crate::params::*;
+use crate::params;
 use crate::platform::Instant;
 use crate::search::search_types::{SearchData, SharedData};
 use crate::types::moves::Move;
@@ -20,11 +20,11 @@ const TIME_OVERHEAD_MS: u64 = 3;
 
 /// Soft bound multiplier by how many iterations in a row the best move has stayed the same (0 = it just changed)
 const TM_STABILITY: [f64; 5] = [
-	TM_STABILITY_0,
-	TM_STABILITY_1,
-	TM_STABILITY_2,
-	TM_STABILITY_3,
-	TM_STABILITY_4,
+	params::TM_STABILITY_0,
+	params::TM_STABILITY_1,
+	params::TM_STABILITY_2,
+	params::TM_STABILITY_3,
+	params::TM_STABILITY_4,
 ];
 
 #[derive(Clone)]
@@ -55,11 +55,11 @@ impl TimeManager {
 			}
 			// Standard tc
 			Limits::Fischer(main, inc) => {
-				let inc_time: f64 = TM_INC_SCALE * inc as f64;
+				let inc_time: f64 = params::TM_INC_SCALE * inc as f64;
 
-				let soft_scale = TM_SOFT_BASE
-					- TM_SOFT_AMPLITUDE * (TM_SOFT_DECAY * fullmove_number as f64).exp();
-				let hard_scale: f64 = TM_HARD_SCALE;
+				let soft_scale = params::TM_SOFT_BASE
+					- params::TM_SOFT_AMPLITUDE * (params::TM_SOFT_DECAY * fullmove_number as f64).exp();
+				let hard_scale: f64 = params::TM_HARD_SCALE;
 
 				let soft_bound =
 					(soft_scale * main.saturating_sub(move_overhead) as f64 + inc_time) as u64;
@@ -73,9 +73,9 @@ impl TimeManager {
 			// <x> moves in <y> time
 			Limits::Cyclic(main, inc, moves) => {
 				let main = main.saturating_sub(move_overhead);
-				let base = (main as f64 / moves as f64) + TM_CYCLIC_INC_SCALE * inc as f64;
-				soft = ((TM_CYCLIC_SOFT_SCALE * base) as u64).min(main + inc);
-				hard = ((TM_CYCLIC_HARD_SCALE * base) as u64).min(main + inc);
+				let base = (main as f64 / moves as f64) + params::TM_CYCLIC_INC_SCALE * inc as f64;
+				soft = ((params::TM_CYCLIC_SOFT_SCALE * base) as u64).min(main + inc);
+				hard = ((params::TM_CYCLIC_HARD_SCALE * base) as u64).min(main + inc);
 			}
 			_ => {
 				soft = u64::MAX;
@@ -132,10 +132,10 @@ impl TimeManager {
 		// let prev_score = self.prev_score;
 		// self.prev_score = score;
 
-		if (depth as i32) < TM_NODE_MIN_DEPTH {
+		if (depth as i32) < params::TM_NODE_MIN_DEPTH {
 			return;
 		}
-		let node_scale = (TM_NODE_BASE - best_move_fraction.clamp(0.0, 1.0)) * TM_NODE_MULT;
+		let node_scale = (params::TM_NODE_BASE - best_move_fraction.clamp(0.0, 1.0)) * params::TM_NODE_MULT;
 		let stability_scale = TM_STABILITY[self.stability];
 		// let score_scale = if prev_score.abs() < Score::MATE_IN_MAX && score.abs() < Score::MATE_IN_MAX {
 		// 	(1.0 + (prev_score - score) as f64 * TM_SCORE_MULT).clamp(TM_SCORE_MIN, TM_SCORE_MAX)
