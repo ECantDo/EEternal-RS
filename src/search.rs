@@ -407,6 +407,7 @@ fn search<Node: NodeType>(
 		}
 
 		let is_quiet = mv.is_quiet();
+		let checking: bool = search_data.board.is_checking_move(mv);
 		let moved_piece = search_data.board.get_piece_on_square(mv.from());
 
 		let hist = if is_quiet {
@@ -495,6 +496,7 @@ fn search<Node: NodeType>(
 		// Quiet Futility Pruning
 		if !Node::ROOT
 			&& !in_check
+			&& !checking
 			&& is_quiet
 			&& !mv.is_promotion()
 			&& best_score > -Score::MATE_IN_MAX
@@ -535,7 +537,7 @@ fn search<Node: NodeType>(
 
 		let extentions: i32 = match se_ext {
 			Some(x) => x,
-			None => search_data.board.in_check() as i32, // Check extensions
+			None => checking as i32, // Check extensions
 		};
 
 		let mut lmr_reductions: i32 = 0;
