@@ -3,6 +3,7 @@ pub mod generate_moves;
 mod is_legal;
 mod make_move;
 pub mod parse;
+mod makes_check;
 
 use crate::types::{
 	Rank,
@@ -147,7 +148,7 @@ impl Board {
 		self.board_state.hash_keys.pawn
 	}
 
-	/// Hash of one colour's non-pawn pieces (king included), for non-pawn correction history
+	/// Hash of one color's non-pawn pieces (king included), for non-pawn correction history
 	pub fn non_pawn_key(&self, color: Color) -> u64 {
 		self.board_state.hash_keys.non_pawn[color]
 	}
