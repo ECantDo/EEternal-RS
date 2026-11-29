@@ -407,7 +407,7 @@ fn search<Node: NodeType>(
 		}
 
 		let is_quiet = mv.is_quiet();
-		let checking: bool = search_data.board.is_checking_move(mv);
+		// let checking: bool = search_data.board.is_checking_move(mv);
 		let moved_piece = search_data.board.get_piece_on_square(mv.from());
 
 		let hist = if is_quiet {
@@ -496,7 +496,6 @@ fn search<Node: NodeType>(
 		// Quiet Futility Pruning
 		if !Node::ROOT
 			&& !in_check
-			&& !checking
 			&& is_quiet
 			&& !mv.is_promotion()
 			&& best_score > -Score::MATE_IN_MAX
@@ -528,6 +527,8 @@ fn search<Node: NodeType>(
 		};
 
 		search_data.make_move(mv);
+
+		let checking = search_data.board.in_check();
 
 		#[cfg(feature = "prefetch")]
 		search_data

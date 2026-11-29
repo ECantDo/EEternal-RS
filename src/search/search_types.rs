@@ -253,11 +253,11 @@ impl SearchData {
 			+ self
 				.continuation_history
 				.get(p1.moved_piece, p1.moved_to, piece, mv.to()) as i32
-				* crate::params::CONTHIST_WEIGHT1_MULT
+				* params::CONTHIST_WEIGHT1_MULT
 				/ 256 + self
 			.continuation_history
 			.get(p2.moved_piece, p2.moved_to, piece, mv.to()) as i32
-			* crate::params::CONTHIST_WEIGHT2_MULT
+			* params::CONTHIST_WEIGHT2_MULT
 			/ 256
 	}
 
@@ -271,7 +271,8 @@ impl SearchData {
 		let nodes = self.nodes();
 		let nps: u128 = (nodes as u128) * 1_000_000 / self.elapsed_us().max(1);
 		let material = (self.board.pieces(PieceType::Pawn).popcount()
-			+ 3 * (self.board.pieces(PieceType::Knight).popcount() + self.board.pieces(PieceType::Bishop).popcount())
+			+ 3 * (self.board.pieces(PieceType::Knight).popcount()
+				+ self.board.pieces(PieceType::Bishop).popcount())
 			+ 5 * self.board.pieces(PieceType::Rook).popcount()
 			+ 9 * self.board.pieces(PieceType::Queen).popcount()) as i32;
 
@@ -281,9 +282,15 @@ impl SearchData {
 		));
 
 		if line.score.abs() >= Score::MATE_IN_MAX {
-			uci_out.push_str(&format!("score mate {} ", Score::score_to_mate_moves(line.score)));
+			uci_out.push_str(&format!(
+				"score mate {} ",
+				Score::score_to_mate_moves(line.score)
+			));
 		} else {
-			uci_out.push_str(&format!("score cp {} ", Score::to_display_cp(line.score, material)));
+			uci_out.push_str(&format!(
+				"score cp {} ",
+				Score::to_display_cp(line.score, material)
+			));
 		}
 
 		if self.shared_data.show_wdl.load(Ordering::Relaxed) {
