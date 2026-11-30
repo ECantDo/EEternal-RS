@@ -139,6 +139,12 @@ pub fn qsearch<NODE: NodeType>(
 			}
 		}
 
+		#[cfg(feature = "prefetch")]
+		search_data
+			.shared_data
+			.tt
+			.prefetch(search_data.board.key_after(mv));
+
 		search_data.make_move(mv);
 		let score = -qsearch::<NonPV>(search_data, -beta, -alpha, ply + 1);
 		search_data.undo_move(mv);

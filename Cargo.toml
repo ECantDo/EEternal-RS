@@ -9,7 +9,7 @@ build = "build/build.rs"
 viriformat = { version = "3.0.0", optional = true }
 
 [features]
-default = ["embed-nnue", "avx2"]
+default = ["embed-nnue", "avx2", "prefetch"]
 embed-nnue = []
 avx2 = []
 nightly = []

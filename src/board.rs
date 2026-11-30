@@ -1,6 +1,7 @@
 mod evaluate;
 pub mod generate_moves;
 mod is_legal;
+mod key_after;
 mod make_move;
 pub mod parse;
 mod makes_check;

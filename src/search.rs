@@ -519,6 +519,14 @@ fn search<Node: NodeType>(
 			continue;
 		}
 
+		// Start loading the child's TT cluster now: make_move (board, threats, NNUE delta) runs
+		// while it's on its way, instead of the child stalling on it at its probe
+		#[cfg(feature = "prefetch")]
+		search_data
+			.shared_data
+			.tt
+			.prefetch(search_data.board.key_after(mv));
+
 		// Node TM: count how much effort each root move takes
 		let root_nodes_before = if Node::ROOT {
 			search_data.thread_nodes()
@@ -529,12 +537,6 @@ fn search<Node: NodeType>(
 		search_data.make_move(mv);
 
 		let checking = search_data.board.in_check();
-
-		#[cfg(feature = "prefetch")]
-		search_data
-			.shared_data
-			.tt
-			.prefetch(search_data.board.hash());
 
 		let extentions: i32 = match se_ext {
 			Some(x) => x,
