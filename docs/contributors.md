@@ -6,6 +6,8 @@ me out with this chess project!
 
 I guess I can also thank myself ... kinda - I am a contributor, so might as well put myself in these lists too.
 
+What each iteration is (engine, nodes, opponent, openings): [datagen_iterations.md](datagen_iterations.md).
+
 Names are Discord usernames; some people ran more than one machine under separate accounts.
 Games and positions are rounded. CPU time is the thread time the datagen client measured for its games (summed over
 all of a machine's threads); the few batches from clients too old to report it count at that iteration's average.
