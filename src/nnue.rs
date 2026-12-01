@@ -361,7 +361,9 @@ mod forward {
 		// SAFETY: `cache` is read and written chunk by chunk, each chunk read before it's written; `out` is a
 		// separate `&mut` borrow, so it can't overlap `cache`
 		unsafe {
-			#[cfg(target_feature = "avx2")]
+			#[cfg(target_feature = "avx512bw")]
+			avx512::rows::<H>(cache, cache, out, params, add, sub);
+			#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
 			avx2::rows::<H>(cache, cache, out, params, add, sub);
 			#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 			simd128::rows::<H>(cache, cache, out, params, add, sub);
@@ -381,7 +383,9 @@ mod forward {
 		let out = out.as_mut_ptr();
 		// SAFETY: `input` is a shared borrow and `out` an exclusive one, so they don't overlap
 		unsafe {
-			#[cfg(target_feature = "avx2")]
+			#[cfg(target_feature = "avx512bw")]
+			avx512::rows::<H>(input.as_ptr(), out, out, params, add, sub);
+			#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
 			avx2::rows::<H>(input.as_ptr(), out, out, params, add, sub);
 			#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 			simd128::rows::<H>(input.as_ptr(), out, out, params, add, sub);
@@ -404,7 +408,11 @@ mod forward {
 		let add = indices(add.0, add.1, slots);
 		let sub = indices(sub.0, sub.1, slots);
 
-		#[cfg(target_feature = "avx2")]
+		#[cfg(target_feature = "avx512bw")]
+		unsafe {
+			avx512::add_sub(out, input, params, add, sub);
+		}
+		#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
 		unsafe {
 			avx2::add_sub(out, input, params, add, sub);
 		}
@@ -428,7 +436,11 @@ mod forward {
 		let sub1 = indices(sub1.0, sub1.1, slots);
 		let sub2 = indices(sub2.0, sub2.1, slots);
 
-		#[cfg(target_feature = "avx2")]
+		#[cfg(target_feature = "avx512bw")]
+		unsafe {
+			avx512::add_sub2(out, input, params, add, sub1, sub2);
+		}
+		#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
 		unsafe {
 			avx2::add_sub2(out, input, params, add, sub1, sub2);
 		}
@@ -454,7 +466,11 @@ mod forward {
 		let sub1 = indices(sub1.0, sub1.1, slots);
 		let sub2 = indices(sub2.0, sub2.1, slots);
 
-		#[cfg(target_feature = "avx2")]
+		#[cfg(target_feature = "avx512bw")]
+		unsafe {
+			avx512::add2_sub2(out, input, params, add1, add2, sub1, sub2);
+		}
+		#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
 		unsafe {
 			avx2::add2_sub2(out, input, params, add1, add2, sub1, sub2);
 		}
@@ -470,7 +486,11 @@ mod forward {
 		params: &NNUEParams<H>,
 		bucket: usize,
 	) -> i32 {
-		#[cfg(target_feature = "avx2")]
+		#[cfg(target_feature = "avx512bw")]
+		unsafe {
+			avx512::output(acc, stm, params, bucket)
+		}
+		#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
 		unsafe {
 			avx2::output(acc, stm, params, bucket)
 		}
@@ -828,7 +848,7 @@ mod forward {
 	// doesn't depend on the accumulator/weight arrays having any particular
 	// alignment - a few cycles slower per load than aligned intrinsics on paper,
 	// but a non-issue on any CPU that actually has AVX2 (Sandy Bridge or newer).
-	#[cfg(target_feature = "avx2")]
+	#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
 	mod avx2 {
 		use super::{Accumulator, NNUEParams};
 		use crate::nnue::{QA, QB, SCALE};
@@ -1061,6 +1081,215 @@ mod forward {
 			s = _mm_add_epi32(s, _mm_srli_si128(s, 8));
 			s = _mm_add_epi32(s, _mm_srli_si128(s, 4));
 			let mut output = _mm_cvtsi128_si32(s);
+
+			output /= QA;
+			output += params.output_bias[bucket] as i32;
+			output *= SCALE;
+			output /= QA * QB;
+
+			output
+		}
+	}
+
+	// ---- AVX-512: the AVX2 kernels above at twice the width, 32 i16 lanes per instruction ----
+	// Needs AVX-512BW for the 16-bit lane ops (F alone only has 32/64-bit ones); it replaces the AVX2 module on any
+	// build with it (target-cpu=x86-64-v4 / native, or the per-CPU contributor builds). Same integer math in the same
+	// order per lane, so the results are bit-identical to AVX2 and scalar: the bench node count doesn't change.
+	#[cfg(target_feature = "avx512bw")]
+	mod avx512 {
+		use super::{Accumulator, NNUEParams};
+		use crate::nnue::{QA, QB, SCALE};
+		use crate::types::color::Color;
+		use std::arch::x86_64::*;
+
+		const LANES: usize = 32;
+
+		#[inline(always)]
+		unsafe fn load(src: *const i16) -> __m512i {
+			unsafe { _mm512_loadu_si512(src as *const _) }
+		}
+
+		#[inline(always)]
+		unsafe fn store(dst: *mut i16, v: __m512i) {
+			unsafe { _mm512_storeu_si512(dst as *mut _, v) }
+		}
+
+		/// `out1 = out2 = input + sum(added rows) - sum(removed rows)`, 32 lanes at a time: each chunk is loaded once,
+		/// gets every row, and is stored once. `input` may be `out1` (in place: each chunk is read before it's written).
+		#[target_feature(enable = "avx512bw")]
+		pub unsafe fn rows<const H: usize>(
+			input: *const i16,
+			out1: *mut i16,
+			out2: *mut i16,
+			params: &NNUEParams<H>,
+			add: &[usize],
+			sub: &[usize],
+		) {
+			const { assert!(H % LANES == 0) };
+			let w = &params.input_weights;
+			unsafe {
+				for i in (0..H).step_by(LANES) {
+					let mut v = load(input.add(i));
+					for &a in add {
+						v = _mm512_add_epi16(v, load(w[a].as_ptr().add(i)));
+					}
+					for &s in sub {
+						v = _mm512_sub_epi16(v, load(w[s].as_ptr().add(i)));
+					}
+					store(out1.add(i), v);
+					store(out2.add(i), v);
+				}
+			}
+		}
+
+		#[target_feature(enable = "avx512bw")]
+		unsafe fn add_sub_half<const H: usize>(
+			out: &mut [i16; H],
+			input: &[i16; H],
+			w_add: &[i16; H],
+			w_sub: &[i16; H],
+		) {
+			const { assert!(H % LANES == 0) };
+			unsafe {
+				for i in (0..H).step_by(LANES) {
+					let acc = load(input.as_ptr().add(i));
+					let add = load(w_add.as_ptr().add(i));
+					let sub = load(w_sub.as_ptr().add(i));
+					let res = _mm512_sub_epi16(_mm512_add_epi16(acc, add), sub);
+					store(out.as_mut_ptr().add(i), res);
+				}
+			}
+		}
+
+		#[target_feature(enable = "avx512bw")]
+		unsafe fn add_sub2_half<const H: usize>(
+			out: &mut [i16; H],
+			input: &[i16; H],
+			w_add: &[i16; H],
+			w_sub1: &[i16; H],
+			w_sub2: &[i16; H],
+		) {
+			const { assert!(H % LANES == 0) };
+			unsafe {
+				for i in (0..H).step_by(LANES) {
+					let acc = load(input.as_ptr().add(i));
+					let add = load(w_add.as_ptr().add(i));
+					let sub1 = load(w_sub1.as_ptr().add(i));
+					let sub2 = load(w_sub2.as_ptr().add(i));
+					let res =
+						_mm512_sub_epi16(_mm512_add_epi16(acc, add), _mm512_add_epi16(sub1, sub2));
+					store(out.as_mut_ptr().add(i), res);
+				}
+			}
+		}
+
+		#[target_feature(enable = "avx512bw")]
+		unsafe fn add2_sub2_half<const H: usize>(
+			out: &mut [i16; H],
+			input: &[i16; H],
+			w_add1: &[i16; H],
+			w_add2: &[i16; H],
+			w_sub1: &[i16; H],
+			w_sub2: &[i16; H],
+		) {
+			const { assert!(H % LANES == 0) };
+			unsafe {
+				for i in (0..H).step_by(LANES) {
+					let acc = load(input.as_ptr().add(i));
+					let add1 = load(w_add1.as_ptr().add(i));
+					let add2 = load(w_add2.as_ptr().add(i));
+					let sub1 = load(w_sub1.as_ptr().add(i));
+					let sub2 = load(w_sub2.as_ptr().add(i));
+					let res = _mm512_sub_epi16(
+						_mm512_add_epi16(acc, _mm512_add_epi16(add1, add2)),
+						_mm512_add_epi16(sub1, sub2),
+					);
+					store(out.as_mut_ptr().add(i), res);
+				}
+			}
+		}
+
+		// Fused wrappers: each feature is (white index, black index), see `forward::indices`
+		pub unsafe fn add_sub<const H: usize>(
+			out: &mut Accumulator<H>,
+			input: &Accumulator<H>,
+			params: &NNUEParams<H>,
+			add: (usize, usize),
+			sub: (usize, usize),
+		) {
+			let w = &params.input_weights;
+			unsafe {
+				add_sub_half(&mut out.white, &input.white, &w[add.0], &w[sub.0]);
+				add_sub_half(&mut out.black, &input.black, &w[add.1], &w[sub.1]);
+			}
+		}
+
+		pub unsafe fn add_sub2<const H: usize>(
+			out: &mut Accumulator<H>,
+			input: &Accumulator<H>,
+			params: &NNUEParams<H>,
+			add: (usize, usize),
+			sub1: (usize, usize),
+			sub2: (usize, usize),
+		) {
+			let w = &params.input_weights;
+			unsafe {
+				add_sub2_half(&mut out.white, &input.white, &w[add.0], &w[sub1.0], &w[sub2.0]);
+				add_sub2_half(&mut out.black, &input.black, &w[add.1], &w[sub1.1], &w[sub2.1]);
+			}
+		}
+
+		pub unsafe fn add2_sub2<const H: usize>(
+			out: &mut Accumulator<H>,
+			input: &Accumulator<H>,
+			params: &NNUEParams<H>,
+			add1: (usize, usize),
+			add2: (usize, usize),
+			sub1: (usize, usize),
+			sub2: (usize, usize),
+		) {
+			let w = &params.input_weights;
+			unsafe {
+				add2_sub2_half(&mut out.white, &input.white, &w[add1.0], &w[add2.0], &w[sub1.0], &w[sub2.0]);
+				add2_sub2_half(&mut out.black, &input.black, &w[add1.1], &w[add2.1], &w[sub1.1], &w[sub2.1]);
+			}
+		}
+
+		/// One half's share of the SCReLU dot product, `madd(v, v * w)` as in the AVX2 version (`v * w` fits an i16).
+		#[target_feature(enable = "avx512bw")]
+		unsafe fn screlu_dot<const H: usize>(acc: &[i16; H], weights: &[i16; H]) -> __m512i {
+			const { assert!(H % LANES == 0) };
+			let zero = _mm512_setzero_si512();
+			let qa = _mm512_set1_epi16(QA as i16);
+			let mut sum = _mm512_setzero_si512();
+			unsafe {
+				for i in (0..H).step_by(LANES) {
+					let v = load(acc.as_ptr().add(i));
+					let w = load(weights.as_ptr().add(i));
+					let v = _mm512_min_epi16(_mm512_max_epi16(v, zero), qa);
+					let vw = _mm512_mullo_epi16(v, w);
+					sum = _mm512_add_epi32(sum, _mm512_madd_epi16(v, vw));
+				}
+			}
+			sum
+		}
+
+		#[target_feature(enable = "avx512bw")]
+		pub unsafe fn output<const H: usize>(
+			acc: &Accumulator<H>,
+			stm: Color,
+			params: &NNUEParams<H>,
+			bucket: usize,
+		) -> i32 {
+			let (us, them) = match stm {
+				Color::White => (&acc.white, &acc.black),
+				Color::Black => (&acc.black, &acc.white),
+			};
+
+			let [w0, w1] = &params.output_weights[bucket];
+			// 16 x i32 lanes -> scalar (wrapping adds, like the AVX2 reduction)
+			let mut output =
+				unsafe { _mm512_reduce_add_epi32(_mm512_add_epi32(screlu_dot(us, w0), screlu_dot(them, w1))) };
 
 			output /= QA;
 			output += params.output_bias[bucket] as i32;
