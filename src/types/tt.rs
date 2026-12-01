@@ -70,13 +70,21 @@ struct TTEntry {
 const _: () = assert!(std::mem::size_of::<TTEntry>() == 8);
 
 impl TTEntry {
-	pub fn new(verification: u16, mv: Move, score: i16, depth: u8, bound: Bound, age: u8) -> Self {
+	pub fn new(
+		verification: u16,
+		mv: Move,
+		score: i16,
+		depth: u8,
+		bound: Bound,
+		age: u8,
+		tt_pv: bool,
+	) -> Self {
 		Self {
 			verify: verification,
 			mv,
 			score,
 			depth,
-			flags: Flags::new(bound, false, age),
+			flags: Flags::new(bound, tt_pv, age),
 		}
 	}
 
@@ -134,6 +142,7 @@ pub struct ProbeResult {
 	pub depth: i32,    // -1 if nothing found
 	pub tt_score: i32, // from_tt_score(entry.score), Score::NONE if nothing found
 	pub bound: Bound,  // Bound::None if nothing found
+	pub tt_pv: bool,	// Was this position a PV position at some point?
 }
 
 /// The clusters sit in an `UnsafeCell` so `resize` works through a shared reference (the UCI listener
@@ -224,7 +233,7 @@ impl TranspositionTable {
 		let verify = Self::verification_key(key);
 
 		for i in 0..CLUSTER_SIZE {
-			let entry = cluster.load(i);
+			let entry: TTEntry = cluster.load(i);
 			if entry.flags.bound() == Bound::None || entry.verify != verify {
 				continue;
 			}
@@ -258,6 +267,7 @@ impl TranspositionTable {
 				// singular extensions use these as a rough "how good was the TT move" estimate
 				tt_score,
 				bound,
+				tt_pv: entry.flags.tt_pv()
 			};
 		}
 
@@ -268,10 +278,20 @@ impl TranspositionTable {
 			depth: -1,
 			tt_score: Score::NONE,
 			bound: Bound::None,
+			tt_pv: false,
 		}
 	}
 
-	pub fn store(&self, key: u64, mv: Move, depth: i32, score: i32, bound: Bound, ply: i32) {
+	pub fn store(
+		&self,
+		key: u64,
+		mv: Move,
+		depth: i32,
+		score: i32,
+		bound: Bound,
+		ply: i32,
+		is_on_pv: bool,
+	) {
 		let cluster = &self.clusters()[self.index(key)];
 		let verify = Self::verification_key(key);
 		let age = self.age.load(Ordering::Relaxed);
@@ -314,7 +334,7 @@ impl TranspositionTable {
 
 		cluster.store(
 			target,
-			TTEntry::new(verify, mv, stored_score, depth_u8, bound, age),
+			TTEntry::new(verify, mv, stored_score, depth_u8, bound, age, is_on_pv),
 		);
 	}
 

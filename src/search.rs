@@ -272,6 +272,8 @@ fn search<Node: NodeType>(
 		.tt
 		.probe(hash, depth, alpha, beta, ply);
 
+	let tt_pv = Node::PV || tt_probe.tt_pv;
+
 	let excluded = search_data.stack[ply].excluded;
 
 	// If the score is `some` - then we have a valid TT move and just return it
@@ -560,6 +562,10 @@ fn search<Node: NodeType>(
 				lmr_reductions -= hist * params::LMR_HIST_MULT / 1024;
 			}
 
+			if tt_pv {
+				lmr_reductions -= params::LMR_TT_PV;
+			}
+
 			lmr_reductions /= 1024;
 			lmr_reductions = lmr_reductions.clamp(0, depth - 1);
 		}
@@ -769,7 +775,7 @@ fn search<Node: NodeType>(
 		search_data
 			.shared_data
 			.tt
-			.store(hash, tt_move, depth, best_score, bound, ply);
+			.store(hash, tt_move, depth, best_score, bound, ply, tt_pv);
 
 		// =============================================================================================
 		// Update Correction History (pawn + non-pawn)

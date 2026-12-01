@@ -12,13 +12,13 @@ use crate::{
 };
 use std::sync::atomic::Ordering;
 
-pub fn qsearch<NODE: NodeType>(
+pub fn qsearch<Node: NodeType>(
 	search_data: &mut SearchData,
 	mut alpha: i32,
 	beta: i32,
 	ply: i32,
 ) -> i32 {
-	debug_assert!(!NODE::ROOT);
+	debug_assert!(!Node::ROOT);
 	debug_assert!(ply as usize <= MAX_PLY);
 	debug_assert!(-Score::INF <= alpha && alpha < beta && beta <= Score::INF);
 	// debug_assert!(NODE::PV || alpha == beta - 1);
@@ -42,6 +42,8 @@ pub fn qsearch<NODE: NodeType>(
 	if let Some(score) = tt_probe.score {
 		return score;
 	}
+	
+	let tt_pv = Node::PV || tt_probe.tt_pv;
 
 	if search_data.time_manager.check_time(search_data)
 		|| search_data.shared_data.stop.load(Ordering::Relaxed)
@@ -79,7 +81,7 @@ pub fn qsearch<NODE: NodeType>(
 			search_data
 				.shared_data
 				.tt
-				.store(hash, Move::NONE, 0, stand_pat, Bound::Lower, ply);
+				.store(hash, Move::NONE, 0, stand_pat, Bound::Lower, ply, tt_pv);
 			return stand_pat;
 		}
 		if stand_pat > alpha {
@@ -177,7 +179,7 @@ pub fn qsearch<NODE: NodeType>(
 	search_data
 		.shared_data
 		.tt
-		.store(hash, best_move, 0, best_score, bound, ply);
+		.store(hash, best_move, 0, best_score, bound, ply, tt_pv);
 
 	best_score
 }
