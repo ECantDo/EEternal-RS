@@ -24,8 +24,8 @@
 // Output: 8 buckets by piece count, `(pieces - 2) / 4`.
 
 use std::alloc::{Layout, alloc_zeroed, handle_alloc_error};
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
 
 use crate::{
 	board::Board,
@@ -137,29 +137,28 @@ pub struct NNUEParams<const H: usize> {
 /// Place the trained networks at these paths (relative to this file); the
 /// `embed-nnue` feature (on by default) bakes them into the binary.
 /// EEternalRS_Datagen/net_check.sh finds them by the `-<hidden>x2` in the name.
+///
+/// They are used straight from the binary, not copied to the heap: every process
+/// running the same file then shares one copy in memory (and in L3), which is
+/// what counts with many engines at once (datagen).
+// SAFETY: `NNUEParams` is `#[repr(C)]` and made up entirely of `i16` arrays, so any bytes are a valid value;
+// `transmute` checks the file's size at compile time and the static has the type's alignment. Little-endian only,
+// like the files.
 #[cfg(feature = "embed-nnue")]
-const BIG_BYTES: &[u8] = include_bytes!("nnue/768x4hm-1024x2-1-ob8.bin");
+static BIG_EMBEDDED: NNUEParams<BIG_HIDDEN> =
+	unsafe { std::mem::transmute(*include_bytes!("nnue/768x4hm-1024x2-1-ob8.bin")) };
 #[cfg(feature = "embed-nnue")]
-const SMALL_BYTES: &[u8] = include_bytes!("nnue/768x4hm-512x2-1-ob8.bin");
+static SMALL_EMBEDDED: NNUEParams<SMALL_HIDDEN> =
+	unsafe { std::mem::transmute(*include_bytes!("nnue/768x4hm-512x2-1-ob8.bin")) };
 
-#[cfg(feature = "embed-nnue")]
-const _: () = assert!(
-	BIG_BYTES.len() == size_of::<NNUEParams<BIG_HIDDEN>>(),
-	"big net file is the wrong size"
-);
-#[cfg(feature = "embed-nnue")]
-const _: () = assert!(
-	SMALL_BYTES.len() == size_of::<NNUEParams<SMALL_HIDDEN>>(),
-	"small net file is the wrong size"
-);
-
-static BIG_PARAMS: RwLock<Option<Arc<NNUEParams<BIG_HIDDEN>>>> = RwLock::new(None);
-static SMALL_PARAMS: RwLock<Option<Arc<NNUEParams<SMALL_HIDDEN>>>> = RwLock::new(None);
+static BIG_PARAMS: RwLock<Option<&'static NNUEParams<BIG_HIDDEN>>> = RwLock::new(None);
+static SMALL_PARAMS: RwLock<Option<&'static NNUEParams<SMALL_HIDDEN>>> = RwLock::new(None);
 
 /// Copies a raw network file straight into a fresh heap `NNUEParams` (the big
-/// one is 6 MB, too big to build on the stack first). Little-endian, same as
-/// the old C++ `loadFromPtr`/`memcpy`.
-fn params_from_bytes<const H: usize>(bytes: &[u8]) -> Result<Arc<NNUEParams<H>>, String> {
+/// one is 6 MB, too big to build on the stack first). Never freed: a net loaded
+/// with `EvalFile` lives as long as the process, like the embedded ones.
+/// Little-endian, same as the old C++ `loadFromPtr`/`memcpy`.
+fn params_from_bytes<const H: usize>(bytes: &[u8]) -> Result<&'static NNUEParams<H>, String> {
 	let expected_len = size_of::<NNUEParams<H>>();
 	if bytes.len() != expected_len {
 		return Err(format!(
@@ -171,16 +170,15 @@ fn params_from_bytes<const H: usize>(bytes: &[u8]) -> Result<Arc<NNUEParams<H>>,
 	// SAFETY: `NNUEParams` is `#[repr(C)]` and made up entirely of `i16`
 	// arrays (no niches), so zeroed memory is a valid value and overwriting it
 	// with exactly `size_of::<NNUEParams>()` bytes is well-defined.
-	let params = unsafe {
+	unsafe {
 		let layout = Layout::new::<NNUEParams<H>>();
 		let ptr = alloc_zeroed(layout) as *mut NNUEParams<H>;
 		if ptr.is_null() {
 			handle_alloc_error(layout);
 		}
 		std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, expected_len);
-		Box::from_raw(ptr)
-	};
-	Ok(Arc::from(params))
+		Ok(&*ptr)
+	}
 }
 
 /// Whether the net searches will use is loaded. Individual `NNUE` instances
@@ -199,8 +197,8 @@ pub fn is_loaded() -> bool {
 pub fn try_init_embedded() -> bool {
 	#[cfg(feature = "embed-nnue")]
 	{
-		*BIG_PARAMS.write().unwrap() = Some(params_from_bytes(BIG_BYTES).unwrap());
-		*SMALL_PARAMS.write().unwrap() = Some(params_from_bytes(SMALL_BYTES).unwrap());
+		*BIG_PARAMS.write().unwrap() = Some(&BIG_EMBEDDED);
+		*SMALL_PARAMS.write().unwrap() = Some(&SMALL_EMBEDDED);
 		true
 	}
 	#[cfg(not(feature = "embed-nnue"))]
@@ -1412,7 +1410,7 @@ struct FinnyTable<const H: usize> {
 	/// `[perspective * SLOTS + slot]`
 	entries: Box<[FinnyEntry<H>]>,
 	/// The weights the entries were built from; different weights (a new EvalFile) start the table over
-	params: Option<Arc<NNUEParams<H>>>,
+	params: Option<&'static NNUEParams<H>>,
 }
 
 impl<const H: usize> FinnyTable<H> {
@@ -1428,24 +1426,24 @@ impl<const H: usize> FinnyTable<H> {
 	}
 
 	/// Every entry back to "no pieces": just the biases. The first refresh in a slot then adds every piece.
-	fn clear(&mut self, params: &Arc<NNUEParams<H>>) {
+	fn clear(&mut self, params: &'static NNUEParams<H>) {
 		for e in self.entries.iter_mut() {
 			e.acc = params.input_biases;
 			e.pieces = [[Bitboard::default(); PieceType::NUM]; 2];
 		}
-		self.params = Some(params.clone());
+		self.params = Some(params);
 	}
 
 	/// `persp`'s accumulator half for `board`, with its king in `slot`, into `out`.
 	fn refresh(
 		&mut self,
-		params: &Arc<NNUEParams<H>>,
+		params: &'static NNUEParams<H>,
 		board: &Board,
 		persp: Color,
 		slot: KingSlot,
 		out: &mut [i16; H],
 	) {
-		if !self.params.as_ref().is_some_and(|p| Arc::ptr_eq(p, params)) {
+		if !self.params.is_some_and(|p| std::ptr::eq(p, params)) {
 			self.clear(params);
 		}
 		let e = &mut self.entries[persp as usize * SLOTS + slot_index(slot)];
@@ -1487,14 +1485,14 @@ struct StackEntry<const H: usize> {
 
 /// One net's parameters and accumulator stack
 struct Network<const H: usize> {
-	parameters: Option<Arc<NNUEParams<H>>>,
+	parameters: Option<&'static NNUEParams<H>>,
 	stack: Box<[StackEntry<H>]>,
 	index: usize,
 	finny: FinnyTable<H>,
 }
 
 impl<const H: usize> Network<H> {
-	fn new(parameters: Option<Arc<NNUEParams<H>>>) -> Self {
+	fn new(parameters: Option<&'static NNUEParams<H>>) -> Self {
 		Self {
 			parameters,
 			stack: vec![StackEntry::default(); MAX_PLY + 1].into_boxed_slice(),
@@ -1509,7 +1507,7 @@ impl<const H: usize> Network<H> {
 	}
 
 	fn full_refresh(&mut self, board: &Board) {
-		let Some(params) = self.parameters.clone() else {
+		let Some(params) = self.parameters else {
 			self.stack[self.index].accurate = true;
 			return;
 		};
@@ -1554,7 +1552,7 @@ impl<const H: usize> Network<H> {
 	}
 
 	fn evaluate(&mut self, board: &Board) -> i32 {
-		let Some(params) = self.parameters.clone() else {
+		let Some(params) = self.parameters else {
 			return 0;
 		};
 
@@ -1571,7 +1569,7 @@ impl<const H: usize> Network<H> {
 	/// last accurate ply, replaying can't work (that perspective's features all
 	/// changed), so this refreshes from `board` instead. The plies in between
 	/// stay inaccurate and get rebuilt the same way if search comes back to them.
-	fn ensure_accurate(&mut self, params: &Arc<NNUEParams<H>>, board: &Board) {
+	fn ensure_accurate(&mut self, params: &'static NNUEParams<H>, board: &Board) {
 		if self.stack[self.index].accurate {
 			return;
 		}
@@ -1614,7 +1612,7 @@ impl<const H: usize> Network<H> {
 	/// changes. The plies in between stay inaccurate and get rebuilt the same way if search comes back to them.
 	fn refresh_sides(
 		&mut self,
-		params: &Arc<NNUEParams<H>>,
+		params: &'static NNUEParams<H>,
 		board: &Board,
 		last_accurate: usize,
 		refresh: [bool; 2],
@@ -1757,8 +1755,8 @@ impl NNUE {
 	/// different network to pick it up.
 	pub fn new() -> Self {
 		Self {
-			big: Network::new(BIG_PARAMS.read().unwrap().clone()),
-			small: Network::new(SMALL_PARAMS.read().unwrap().clone()),
+			big: Network::new(*BIG_PARAMS.read().unwrap()),
+			small: Network::new(*SMALL_PARAMS.read().unwrap()),
 			use_small: active_net() == NetSize::Small,
 			forced: None,
 		}
@@ -1793,8 +1791,8 @@ impl NNUE {
 	/// Re-fetches the globally loaded networks (e.g. after `setoption EvalFile`)
 	/// and rebuilds the accumulator for `board` from scratch.
 	pub fn reload(&mut self, board: &Board) {
-		self.big.parameters = BIG_PARAMS.read().unwrap().clone();
-		self.small.parameters = SMALL_PARAMS.read().unwrap().clone();
+		self.big.parameters = *BIG_PARAMS.read().unwrap();
+		self.small.parameters = *SMALL_PARAMS.read().unwrap();
 		self.reset(board);
 	}
 
@@ -1880,7 +1878,7 @@ mod tests {
 		let incremental = net.evaluate(board);
 		let acc = net.stack[net.index].accumulator;
 
-		let mut fresh = Network::new(net.parameters.clone());
+		let mut fresh = Network::new(net.parameters);
 		fresh.reset(board);
 		let refreshed = fresh.evaluate(board);
 		let fresh_acc = fresh.stack[0].accumulator;
@@ -1936,13 +1934,13 @@ mod tests {
 	#[test]
 	fn incremental_matches_refresh_big() {
 		assert!(try_init_embedded());
-		incremental_matches_refresh(|| Network::new(BIG_PARAMS.read().unwrap().clone()));
+		incremental_matches_refresh(|| Network::new(*BIG_PARAMS.read().unwrap()));
 	}
 
 	#[test]
 	fn incremental_matches_refresh_small() {
 		assert!(try_init_embedded());
-		incremental_matches_refresh(|| Network::new(SMALL_PARAMS.read().unwrap().clone()));
+		incremental_matches_refresh(|| Network::new(*SMALL_PARAMS.read().unwrap()));
 	}
 
 	/// A pinned NNUE uses its own net whatever the global choice is (datagen's big-vs-small games)
@@ -2112,7 +2110,7 @@ mod tests {
 			for fen in FENS {
 				let board = Board::parse_fen_string(fen).unwrap();
 				net.reset(&board);
-				let params = net.parameters.clone().unwrap();
+				let params = net.parameters.unwrap();
 				let acc = net.stack[0].accumulator;
 				let bucket = (board.occupancies().popcount() - 2) / 4;
 				for stm in [Color::White, Color::Black] {
@@ -2125,7 +2123,7 @@ mod tests {
 			}
 		}
 		assert!(try_init_embedded());
-		check(Network::new(BIG_PARAMS.read().unwrap().clone()));
-		check(Network::new(SMALL_PARAMS.read().unwrap().clone()));
+		check(Network::new(*BIG_PARAMS.read().unwrap()));
+		check(Network::new(*SMALL_PARAMS.read().unwrap()));
 	}
 }
