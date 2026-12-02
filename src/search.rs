@@ -87,6 +87,7 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 
 	search_data.pv_table.clear(0);
 	search_data.root_nodes.fill(0);
+	search_data.multipv_lines.clear();
 
 	// Single-reply TM is off (SPRT 0378 H0, -10.6 +/- 9.2): with a clock running and only one legal move, play it
 	// after depth 1
@@ -180,6 +181,8 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 			let previous_score = search_data.root_move.previous_score;
 			search_data.root_move = depth_lines[0].clone();
 			search_data.root_move.previous_score = previous_score;
+			// kept for callers that want every line (datagen branching), not just the best move
+			search_data.multipv_lines.clone_from(&depth_lines);
 		}
 
 		search_data.completed_depth = root_depth;

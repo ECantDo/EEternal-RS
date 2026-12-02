@@ -109,6 +109,8 @@ pub struct SearchData {
 	pub root_nodes: Box<[u64; 4096]>,
 	/// MultiPV: root moves already taken by earlier lines at this depth, skipped at the root (empty for line 1)
 	pub root_excluded: Vec<Move>,
+	/// MultiPV: the lines of the last completed depth, best first (empty when searching one line)
+	pub multipv_lines: Vec<RootMove>,
 }
 
 impl SearchData {
@@ -139,6 +141,7 @@ impl SearchData {
 			continuation_history: ContinuationHistory::default(),
 			root_nodes: Box::new([0; 4096]),
 			root_excluded: Vec::new(),
+			multipv_lines: Vec::new(),
 		}
 	}
 

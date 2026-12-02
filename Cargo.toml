@@ -21,6 +21,8 @@ data_gen = ["dep:viriformat"]
 datagen_adversarial = ["data_gen"]
 # datagen games start from Double Fischer Random positions (each side its own Chess960 back rank) instead of startpos
 datagen_dfrc = ["data_gen"]
+# datagen defaults to hindsight branching at a 25% branch share (`branch` mode; the client passes no mode)
+datagen_branch = ["data_gen"]
 
 [profile.release]
 opt-level = 3
