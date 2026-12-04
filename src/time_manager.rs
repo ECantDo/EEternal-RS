@@ -74,8 +74,9 @@ impl TimeManager {
 			Limits::Cyclic(main, inc, moves) => {
 				let main = main.saturating_sub(move_overhead);
 				let base = (main as f64 / moves as f64) + params::TM_CYCLIC_INC_SCALE * inc as f64;
-				soft = ((params::TM_CYCLIC_SOFT_SCALE * base) as u64).min(main + inc);
-				hard = ((params::TM_CYCLIC_HARD_SCALE * base) as u64).min(main + inc);
+				// The increment only arrives after the move, so what's on the clock now is all there is
+				soft = ((params::TM_CYCLIC_SOFT_SCALE * base) as u64).min(main);
+				hard = ((params::TM_CYCLIC_HARD_SCALE * base) as u64).min(main);
 			}
 			_ => {
 				soft = u64::MAX;
