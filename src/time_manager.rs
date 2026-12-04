@@ -18,6 +18,12 @@ pub enum Limits {
 
 const TIME_OVERHEAD_MS: u64 = 3;
 
+/// On a clock (wtime/btime or movetime) the search always finishes this depth, however little time there is: depth 6
+/// takes at most 1.9 ms over 458 suite positions (depth 4: 0.98 ms), well inside the 15 ms move overhead, and depth 1
+/// alone hangs pieces to 2-move tactics (user, 2026-12-03: "idiot proof it against a friend ... giving it no time to
+/// think"). A GUI `stop` still ends it at once; nodes limits are unchanged.
+const MIN_CLOCK_DEPTH: usize = 6;
+
 /// Soft bound multiplier by how many iterations in a row the best move has stayed the same (0 = it just changed)
 const TM_STABILITY: [f64; 5] = [
 	params::TM_STABILITY_0,
@@ -38,6 +44,8 @@ pub struct TimeManager {
 	/// The best move after the last completed iteration, and for how many iterations in a row it has been best
 	prev_best: Move,
 	stability: usize,
+	/// The last completed iteration's depth (`update_scale`), for MIN_CLOCK_DEPTH
+	depth: usize,
 	// Score drop TM is off (SPRT 0377 H0): the root score after the last completed iteration
 	// prev_score: i32,
 }
@@ -92,11 +100,19 @@ impl TimeManager {
 			soft_scale: 1.0,
 			prev_best: Move::NONE,
 			stability: 0,
+			depth: 0,
 			// prev_score: Score::NONE,
 		}
 	}
 
+	fn on_clock(&self) -> bool {
+		matches!(self.limits, Limits::Time(_) | Limits::Fischer(..) | Limits::Cyclic(..))
+	}
+
 	pub fn soft_limit_exceeded(&self, shared_data: &SharedData) -> bool {
+		if self.on_clock() && self.depth < MIN_CLOCK_DEPTH {
+			return false;
+		}
 		match self.limits {
 			Limits::Infinite | Limits::Depth(_) | Limits::Mate(_) => false,
 			Limits::Nodes(max) => shared_data.nodes.count() >= max,
@@ -130,6 +146,7 @@ impl TimeManager {
 			0
 		};
 		self.prev_best = best_move;
+		self.depth = depth;
 		// let prev_score = self.prev_score;
 		// self.prev_score = score;
 
@@ -147,7 +164,9 @@ impl TimeManager {
 	}
 
 	pub fn check_time(&self, search_data: &SearchData) -> bool {
-		if search_data.completed_depth == 0 {
+		if search_data.completed_depth == 0
+			|| (self.on_clock() && search_data.completed_depth < MIN_CLOCK_DEPTH)
+		{
 			return false;
 		}
 
