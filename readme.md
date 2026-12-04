@@ -35,6 +35,9 @@ Time control: `10+0.1` (10 seconds, plus 0.1 seconds per move), 16MB hash.
 
 | Version                                                                 | Approx Elo        | Games | Opponents | Opponent Elo | Results                           |
 |-------------------------------------------------------------------------|-------------------|-------|-----------|--------------|-----------------------------------|
+| [0.3.6](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.6)     | **3599 +/- 14**   | 1600  | 25        | 3367 to 3693 | [games](docs/elo_results.md#036)  |
+| [0.3.4](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.4)     | **3570 +/- 15**   | 1152  | 18        | 3485 to 3674 | [games](docs/elo_results.md#034)  |
+| [0.3.3](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.3)     | **3587 +/- 14**   | 1664  | 26        | 3311 to 3638 | [games](docs/elo_results.md#033)  |
 | [0.3.1](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.1)     | **3622 +/- 19**\* | 452   | 1         | 3563         | SPRT, 2 threads vs 1\*            |
 | [0.3.0](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.0)     | **3563 +/- 10**   | 3520  | 19        | 3270 to 3525 | [games](docs/elo_results.md#030)  |
 | [0.2.6](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.2.6)     | **3560 +/- 9**    | 4099  | 22        | 3219 to 3525 | [games](docs/elo_results.md#026)  |

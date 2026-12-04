@@ -32,7 +32,23 @@ Who played the games: [contributors.md](contributors.md).
 | 12 | vs engine | 2026-11-30 | 5,000 | Stockfish 19 @ 1,500 | 46.0% | 64.2M | 933k | 140 h |
 | 13 | vs engine | 2026-11-30 | 5,000 | Stockfish 19 @ 1,550 | 44.5% | 64.3M | 934k | 142 h |
 | 14 | vs engine | 2026-11-30 | 5,000 | Stockfish 19 @ 1,550 | 44.4% | 45.6M | 663k | 101 h |
-| 15 | vs engine (book) (collecting) | 2026-11-30 | 5,000 | Stockfish 19 @ 1,550 | 43.8% | 12.8M | 215k | 30 h |
+| 15 | vs engine (book) | 2026-11-30 | 5,000 | Stockfish 19 @ 1,550 | 44.2% | 60.8M | 1.0M | 145 h |
+| 115 | subset | |  |  | | | | |
+| 116 | subset | |  |  | | | | |
+| 117 | subset | |  |  | | | | |
+| 16 | vs engine (book) | 2026-12-01 | 5,000 | Stockfish 19 @ 2,000 | 35.1% | 58.4M | 1.0M | 199 h |
+| 216 | subset | |  |  | | | | |
+| 17 | vs engine (book) | 2026-12-01 | 5,000 | Stockfish 19 @ 2,000 | 42.4% | 47.0M | 999k | 151 h |
+| 118 | subset | |  |  | | | | |
+| 18 | self-play (book) | 2026-12-01 | 5,000 |  | 68.5% | 43.4M | 499k | 75 h |
+| 119 | subset | |  |  | | | | |
+| 120 | subset | |  |  | | | | |
+| 121 | subset | |  |  | | | | |
+| 19 | self-play (book) | 2026-12-01 to 2026-12-02 | 5,000 |  | 47.9% | 397.0M | 4.5M | 978 h |
+| 419 | subset | |  |  | | | | |
+| 20 | self-play (book) | 2026-12-02 to 2026-12-03 | 5,000 |  | 58.0% | 331.3M | 4.1M | 1,037 h |
+| 21 | self-play (book) | 2026-12-03 | 5,000 |  | 50.5% | 54.8M | 678k | 149 h |
+| 22 | self-play (book) (collecting) | 2026-12-03 | 5,000 |  | 42.1% | 2.5M | 29k | 4 h |
 
 Positions = moves stored (vs-engine: EEternal's moves only). CPU time = the clients' measured thread time.
 
@@ -266,14 +282,209 @@ Used for: SF19 arm (iterations 12+13+14).
 | | |
 |---|---|
 | Kind | vs engine (book) |
-| Collected | 2026-11-30 to 2026-11-30: 12,777,419 positions, 214,570 games, 30 CPU hours, 3 accounts |
+| Collected | 2026-11-30 to 2026-11-30: 60,828,052 positions, 1,030,563 games, 145 CPU hours, 3 accounts |
 | Engine | 416a8a4 |
 | Nodes per move | 5,000 |
 | Opponent | Stockfish 19 at 1,550 nodes |
-| EEternal's results | +66,370 =55,224 -92,976 (43.8% over 214,570 games) |
+| EEternal's results | +326,358 =257,459 -446,746 (44.2% over 1,030,563 games) |
 | Openings | datagen_kings_centre.epd: 504k positions where EEternal's own score later collapsed by 250+ (mined from iterations 5-14), with a king still on the d/e file, queens on, middlegame material, |score| <= 200 |
 
 Targets EEternal's biggest weakness found by blunder_report.py: it misjudges positions with uncastled kings. Started with client 1.9.0 picking random book lines (vs_driver --book), which repeated some; from 2026-11-30 (client 1.9.1, book_pass.py) the server hands out the book in order so every line is played once (EEternal White, then Black), and the iteration ends when the book is used up (~67M positions expected). Lines already played were read back from the stored games.
+
+## Iteration 115: Iteration 15 spliced onto its old games
+
+| | |
+|---|---|
+| Kind | subset |
+
+Not collected: each iteration-15 game joined to the older game it branched from (vs_driver splice; old games from 5, 7, 8, 9), keeping the new result.
+
+Used for: 3+115 fine-tune, 20 SB: 512 +6.9 ± 5.2 (0484, H1), 1024 +1.4 ± 3.7 (0495, H1): both nets on master; 115 alone as a 5 SB fine-tune: -10.9 ± 9.2 (0483, H0).
+
+## Iteration 116: 115 + a sample of 12-14
+
+| | |
+|---|---|
+| Kind | subset |
+
+Not collected: all of 115 plus a 12-14 sample, the size of the SF19 arm (~174M).
+
+Used for: 64-hidden net vs the SF19 arm: +6.0 ± 10.0 (0480).
+
+## Iteration 117: Iteration 15 unspliced + a sample of 12-14
+
+| | |
+|---|---|
+| Kind | subset |
+
+Not collected: the control for 116, without the splicing.
+
+Used for: 64-hidden net vs the SF19 arm: +0.2 ± 10.0 (0481).
+
+## Iteration 16: vs Stockfish 19, kings-in-the-centre book again
+
+| | |
+|---|---|
+| Kind | vs engine (book) |
+| Collected | 2026-12-01 to 2026-12-01: 58,379,267 positions, 1,008,563 games, 199 CPU hours, 4 accounts |
+| Engine | c34de75 (0.3.8) |
+| Nodes per move | 5,000 |
+| Opponent | Stockfish 19 at 2,000 nodes |
+| EEternal's results | +233,257 =240,770 -534,536 (35.1% over 1,008,563 games) |
+| Openings | datagen_kings_centre.epd, as iteration 15, one full pass |
+
+Second pass of the same book with the newer engine and a stronger opponent setting.
+
+Used for: Iteration 216 (spliced), see there.
+
+## Iteration 216: Iteration 16 spliced onto its old games
+
+| | |
+|---|---|
+| Kind | subset |
+
+Not collected: as 115, but from iteration 16.
+
+Used for: 3+216 fine-tune, 20 SB, vs master's nets: 512 -1.1 ± 4.8 (0490, H0), 1024 +0.2 ± 3.9 (0491, H0).
+
+## Iteration 17: Branch book vs Stockfish 19
+
+| | |
+|---|---|
+| Kind | vs engine (book) |
+| Collected | 2026-12-01 to 2026-12-01: 46,966,403 positions, 998,514 games, 151 CPU hours, 4 accounts |
+| Engine | 269695b |
+| Nodes per move | 5,000 |
+| Opponent | Stockfish 19 at 2,000 nodes |
+| EEternal's results | +298,052 =250,113 -450,349 (42.4% over 998,514 games) |
+| Openings | datagen_branch_12to14_wide.epd: 500k lines, moves within 15% expected score of the best, branched off games of iterations 12-14 |
+
+Exploration: other reasonable moves from old games. A 15% budget near 0 lets real mistakes in, and SF19 punished them.
+
+Used for: Alone: -74.5 ± 10.6 vs the SF19 arm (0492); Iteration 118, mixed: -5.0 ± 9.7 (0493); 2 SB fine-tune: -13.6 ± 10.0 (0494, H0).
+
+## Iteration 118: 17 + a sample of 12-14
+
+| | |
+|---|---|
+| Kind | subset |
+
+Not collected: all of 17 plus a 12-14 sample, the size of the SF19 arm.
+
+Used for: 64-hidden net vs the SF19 arm: -5.0 ± 9.7 (0493).
+
+## Iteration 18: Branch book as self-play
+
+| | |
+|---|---|
+| Kind | self-play (book) |
+| Collected | 2026-12-01 to 2026-12-01: 43,382,545 positions, 499,257 games, 75 CPU hours, 4 accounts |
+| Engine | 269695b |
+| Nodes per move | 5,000 |
+| EEternal's results | +274,892 =134,058 -90,307 (68.5% over 499,257 games) |
+| Openings | datagen_branch_12to14_wide.epd, as iteration 17, one game per line |
+
+The same branch lines played out by EEternal against itself, both sides' moves scored.
+
+Used for: Iteration 119, 25% of the mix: +16.1 ± 10.0 (0496), confirmed +10.0 ± 6.9 (0501, H1); 2 SB fine-tune: +10.2 ± 7.0 (0497, H1).
+
+## Iteration 119: 18 + a sample of 12-14 (25% / 75%)
+
+| | |
+|---|---|
+| Kind | subset |
+
+Not collected: all of 18 plus a 12-14 sample, the size of the SF19 arm.
+
+Used for: 64-hidden net vs the SF19 arm: +16.1 ± 10.0 (0496), +10.0 ± 6.9 (0501, H1).
+
+## Iteration 120: 18 + a sample of 12-14 (50% / 50%)
+
+| | |
+|---|---|
+| Kind | subset |
+
+Not collected: all of 18 plus as many 12-14 positions, 87M in all (half the SF19 arm's size).
+
+Used for: 64-hidden net vs the SF19 arm: -18.2 ± 10.4 (0498); vs the same-size 121: +0.3 ± 3.8 (0500, H0).
+
+## Iteration 121: Half of 12-14
+
+| | |
+|---|---|
+| Kind | subset |
+
+Not collected: 87M of 12-14, the size control for 120.
+
+Used for: 64-hidden net vs the SF19 arm: -25.6 ± 9.8 (0499).
+
+## Iteration 19: Corrections: moves the engine overrated
+
+| | |
+|---|---|
+| Kind | self-play (book) |
+| Collected | 2026-12-01 to 2026-12-02: 397,015,613 positions, 4,512,101 games, 978 CPU hours, 6 accounts |
+| Engine | 269695b, then dc9d1d1 from 01:52 on 2026-12-02 (same search, faster) |
+| Nodes per move | 5,000 |
+| EEternal's results | +1,463,481 =1,395,574 -1,653,046 (47.9% over 4,512,101 games) |
+| Openings | mined_selfplay_over.epd: 4M shuffled lines mined from the self-play of iterations 1, 2 and 10 (mine_self.rs), each played once; games start at the mined position |
+| Rules | One game per line, both sides' moves are training positions; mates and dead draws are adjudicated, 'is winning' isn't |
+
+Positions where the mover's expected score fell by 15% or more at the next ply. A deep check picks the better move to branch on; with no pick it's plain self-play from there.
+
+Used for: Iteration 419: base512_k419 (512, 200 SB) + 20 SB on 3+115: +4.1 ± 3.1 vs the same recipe without 19 (0502, H1), +0.1 ± 3.8 vs master's small net (0503, H0).
+
+## Iteration 419: Four copies of iteration 19
+
+| | |
+|---|---|
+| Kind | subset |
+
+Not collected: every upload of 19 hard-linked four times, so it's about 19% of the positions next to iterations 1-4.
+
+Used for: base512_k419 (512, 200 SB on 1-4 + 419) + 20 SB on 3+115: +4.1 ± 3.1 vs the same recipe without 19 (0502, H1), +0.1 ± 3.8 vs master's small net (0503, H0).
+
+## Iteration 20: Corrections: moves the engine underrated
+
+| | |
+|---|---|
+| Kind | self-play (book) |
+| Collected | 2026-12-02 to 2026-12-03: 331,307,230 positions, 4,096,023 games, 1,037 CPU hours, 5 accounts |
+| Engine | dc9d1d1 |
+| Nodes per move | 5,000 |
+| EEternal's results | +1,738,955 =1,277,497 -1,079,571 (58.0% over 4,096,023 games) |
+| Openings | mined_selfplay_under.epd: 4M shuffled lines mined from the self-play of iterations 1, 2 and 10 (mine_self.rs), each played once; games start at the mined position |
+| Rules | One game per line, both sides' moves are training positions; mates and dead draws are adjudicated, 'is winning' isn't |
+
+Positions where the mover's expected score rose by 15% or more at the next ply.
+
+## Iteration 21: Corrections: random positions (blind-spot check), stopped early
+
+| | |
+|---|---|
+| Kind | self-play (book) |
+| Collected | 2026-12-03 to 2026-12-03: 54,783,602 positions, 678,121 games, 149 CPU hours, 4 accounts |
+| Engine | dc9d1d1 |
+| Nodes per move | 5,000 |
+| EEternal's results | +246,024 =193,496 -238,601 (50.5% over 678,121 games) |
+| Openings | mined_selfplay_sample.epd: random plies of iterations 1, 2 and 10's self-play |
+| Rules | One game per line, both sides' moves are training positions; mates and dead draws are adjudicated, 'is winning' isn't |
+
+Stopped at about 16% of its 4M lines (54M positions) to finish the 'over' corrections first.
+
+## Iteration 22: Corrections: every other move the engine overrated
+
+| | |
+|---|---|
+| Kind | self-play (book) |
+| Collected | 2026-12-03 to 2026-12-03: 2,503,086 positions, 29,030 games, 4 CPU hours, 3 accounts |
+| Engine | dc9d1d1 |
+| Nodes per move | 5,000 |
+| EEternal's results | +8,228 =7,968 -12,834 (42.1% over 29,030 games) |
+| Openings | mined_selfplay_over_rest.epd: all 53.3M mined 'over' positions iteration 19 didn't have, shuffled, each played once |
+| Rules | Each forced move is its own game, both sides' moves are training positions; mates and dead draws are adjudicated, 'is winning' isn't |
+
+vs_driver 1.3.0: every position is forced onto at least one move that wasn't played, up to 4 within 10% of the best; only positions with nothing to force play a normal game. (19-21 allowed 2 moves, within 3-15%, and fell back to a plain game.)
 
 ## Merged training files
 
@@ -282,11 +493,23 @@ Iterations are merged (and deduplicated) into one file before training: `server-
 | File | Iterations | Games |
 |---|---|---|
 | iter_100.vf | 100 | 469k |
+| iter_115.vf | 115 | 1.0M |
+| iter_116.vf | 116 | 2.5M |
+| iter_117.vf | 117 | 2.7M |
+| iter_118.vf | 118 | 2.8M |
+| iter_119.vf | 119 | 2.4M |
+| iter_120.vf | 120 | 1.1M |
+| iter_121.vf | 121 | 1.3M |
 | iter_12and13and14.vf | 12, 13, 14 | 2.5M |
+| iter_17.vf | 17 | 999k |
+| iter_18.vf | 18 | 499k |
 | iter_1and2.vf | 1, 2 | 39.5M |
 | iter_1and2and3and4.vf | 1, 2, 3, 4 | 60.0M |
+| iter_1and2and3and4and419.vf | 1, 2, 3, 4, 419 | 78.0M |
 | iter_1and2and3and4and5and6and7and8and9.vf | 1, 2, 3, 4, 5, 6, 7, 8, 9 | 63.5M |
 | iter_3.vf | 3 | 14.5M |
+| iter_3and115.vf | 3, 115 | 15.5M |
+| iter_3and216.vf | 3, 216 | 15.5M |
 | iter_5.vf | 5 | 813k |
 | iter_7.vf | 7 | 970k |
 | iter_8.vf | 8 | 899k |
