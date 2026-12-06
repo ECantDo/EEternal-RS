@@ -142,6 +142,7 @@ impl Uci {
 				crate::outln!("option name UCI_Chess960 type check default false");
 				crate::outln!("option name UCI_ShowWDL type check default false");
 				crate::outln!("option name MultiPV type spin default 1 min 1 max 256");
+				crate::outln!("option name SyzygyPath type string default <empty>");
 				crate::outln!("uciok");
 			}
 			"isready" => crate::outln!("readyok"),
@@ -268,6 +269,13 @@ impl Uci {
 			self.chess960 = value.eq_ignore_ascii_case("true");
 			self.board
 				.set_chess960(self.chess960 || self.board.is_chess960());
+		} else if name.eq_ignore_ascii_case("SyzygyPath") {
+			// No search is running: this loop is the one that would be running it
+			match crate::tablebase::init(value) {
+				0 if value.is_empty() || value == "<empty>" => crate::outln!("info string Syzygy tablebases off"),
+				0 => crate::errln!("info string No Syzygy tablebases found in {value}"),
+				n => crate::outln!("info string Loaded Syzygy tablebases up to {n} pieces"),
+			}
 		} else if name.eq_ignore_ascii_case("MultiPV") {
 			let n = value.parse::<usize>().unwrap_or(1).clamp(1, 256);
 			self.shared_data.multi_pv.store(n, Ordering::Relaxed);

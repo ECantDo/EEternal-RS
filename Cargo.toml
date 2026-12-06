@@ -8,8 +8,14 @@ build = "build/build.rs"
 [dependencies]
 viriformat = { version = "3.0.0", optional = true }
 
+[build-dependencies]
+# compiles Fathom (deps/fathom) for the Syzygy tablebases
+cc = "1.2"
+
 [features]
-default = ["embed-nnue", "avx2", "prefetch"]
+default = ["embed-nnue", "avx2", "prefetch", "syzygy"]
+# Syzygy tablebase probing through Fathom (C, compiled by build.rs; skipped on wasm)
+syzygy = []
 embed-nnue = []
 avx2 = []
 nightly = []

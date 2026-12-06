@@ -141,6 +141,16 @@ impl Board {
 		self.board_state.en_passant
 	}
 
+	/// Plies since the last capture or pawn move (the 50-move counter)
+	pub const fn half_move_clock(&self) -> u8 {
+		self.board_state.half_move_clock
+	}
+
+	/// The castling rights left, as bits (0 = none): the tablebases only cover positions without any
+	pub const fn castling_rights_raw(&self) -> u8 {
+		self.board_state.castling.raw()
+	}
+
 	pub fn hash(&self) -> u64 {
 		self.board_state.hash_keys.zobrist()
 	}

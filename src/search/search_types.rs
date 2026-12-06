@@ -55,6 +55,8 @@ pub struct SharedData {
 	pub show_wdl: AtomicBool,
 	/// MultiPV: how many best lines to search and report (1 = normal search)
 	pub multi_pv: AtomicUsize,
+	/// Syzygy probes that gave a result this search (all threads)
+	pub tb_hits: AtomicU64,
 }
 
 impl SharedData {
@@ -71,6 +73,7 @@ impl SharedData {
 			tt: TranspositionTable::new(Settings::DEFAULT_TT_SIZE_MB),
 			show_wdl: AtomicBool::new(false),
 			multi_pv: AtomicUsize::new(1),
+			tb_hits: AtomicU64::new(0),
 		}
 	}
 
@@ -111,6 +114,11 @@ pub struct SearchData {
 	pub root_excluded: Vec<Move>,
 	/// MultiPV: the lines of the last completed depth, best first (empty when searching one line)
 	pub multipv_lines: Vec<RootMove>,
+	/// Syzygy: the root is in the tablebases and only these moves are searched, with the score the tables give each
+	/// (empty = not in the tables, every move searched)
+	pub root_tb: Vec<(Move, i32)>,
+	/// Syzygy: probe WDL in the search (off when the root was ranked by DTZ: every line is decided already)
+	pub tb_probe_in_search: bool,
 }
 
 impl SearchData {
@@ -142,6 +150,8 @@ impl SearchData {
 			root_nodes: Box::new([0; 4096]),
 			root_excluded: Vec::new(),
 			multipv_lines: Vec::new(),
+			root_tb: Vec::new(),
+			tb_probe_in_search: true,
 		}
 	}
 
@@ -284,20 +294,30 @@ impl SearchData {
 			self.completed_depth, self.sel_depth, multipv
 		));
 
-		if line.score.abs() >= Score::MATE_IN_MAX {
+		// Root in the tablebases: the tables' score for the move unless the search found a mate
+		let tb_score = self.root_tb.iter().find(|(m, _)| *m == line.mv).map(|&(_, s)| s);
+		let score = match tb_score {
+			Some(s) if line.score.abs() < Score::MATE_IN_MAX => s,
+			_ => line.score,
+		};
+		if score.abs() >= Score::MATE_IN_MAX {
 			uci_out.push_str(&format!(
 				"score mate {} ",
-				Score::score_to_mate_moves(line.score)
+				Score::score_to_mate_moves(score)
 			));
+		} else if score.abs() >= Score::TB_WIN_IN_MAX {
+			// tablebase win/loss: 20000 cp less the plies to the tablebase position (like Stockfish's)
+			let plies = Score::TB_WIN - score.abs();
+			uci_out.push_str(&format!("score cp {} ", score.signum() * (20_000 - plies)));
 		} else {
 			uci_out.push_str(&format!(
 				"score cp {} ",
-				Score::to_display_cp(line.score, material)
+				Score::to_display_cp(score, material)
 			));
 		}
 
 		if self.shared_data.show_wdl.load(Ordering::Relaxed) {
-			let (w, d, l) = Score::to_wdl(line.score, material);
+			let (w, d, l) = Score::to_wdl(score, material);
 			uci_out.push_str(&format!("wdl {} {} {} ", w, d, l));
 		}
 
@@ -308,6 +328,8 @@ impl SearchData {
 		uci_out.push_str(&format!("nps {} ", nps));
 
 		uci_out.push_str(&format!("hashfull {} ", self.shared_data.tt.hashfull()));
+
+		uci_out.push_str(&format!("tbhits {} ", self.shared_data.tb_hits.load(Ordering::Relaxed)));
 
 		uci_out.push_str(&format!("pv {}", self.board.move_to_uci(line.mv)));
 		for mv in line.pv.line() {

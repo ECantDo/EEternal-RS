@@ -89,6 +89,21 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 	search_data.root_nodes.fill(0);
 	search_data.multipv_lines.clear();
 
+	// Syzygy: a root position in the tablebases searches only its best-ranked moves (DTZ ranking converts a win by
+	// itself, so the search then stops probing; with only WDL tables it keeps probing to find the way)
+	search_data.root_tb.clear();
+	search_data.tb_probe_in_search = true;
+	if let Some(ranking) =
+		crate::tablebase::rank_root(&search_data.board, search_data.board.draw_by_repetition())
+	{
+		search_data.tb_probe_in_search = !ranking.dtz;
+		// every thread ranks the root itself; count it once
+		if search_data.thread_id == 0 {
+			search_data.shared_data.tb_hits.fetch_add(ranking.probed as u64, Ordering::Relaxed);
+		}
+		search_data.root_tb = ranking.moves;
+	}
+
 	// Single-reply TM is off (SPRT 0378 H0, -10.6 +/- 9.2): with a clock running and only one legal move, play it
 	// after depth 1
 	// let single_reply = matches!(search_data.time_manager.limits(), Limits::Fischer(..) | Limits::Cyclic(..))
@@ -100,6 +115,7 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 		.multi_pv
 		.load(Ordering::Relaxed)
 		.min(search_data.board.generate_all_legal_moves::<AllMoves>().len())
+		.min(if search_data.root_tb.is_empty() { usize::MAX } else { search_data.root_tb.len() })
 		.max(1);
 	let mut prev_scores: Vec<i32> = vec![0; lines_wanted];
 	let mut depth_lines: Vec<RootMove> = Vec::with_capacity(lines_wanted);
@@ -288,6 +304,45 @@ fn search<Node: NodeType>(
 			return score;
 		}
 	}
+	// ============ Syzygy Probe ============
+	// Right after a capture or pawn move with few enough pieces left: the tables' result instead of a search.
+	// A win is a lower bound and a loss an upper bound (the score is "TB win in this many plies", a mate could still
+	// be better); a draw is exact. PV nodes that can't cut keep the bound for the end of the node.
+	let mut tb_min = -Score::INF;
+	let mut tb_max = Score::INF;
+	if !Node::ROOT
+		&& excluded == Move::NONE
+		&& search_data.tb_probe_in_search
+		&& let Some(wdl) = crate::tablebase::probe_wdl(&search_data.board)
+	{
+		search_data.shared_data.tb_hits.fetch_add(1, Ordering::Relaxed);
+		let score = crate::tablebase::tb_score(wdl, ply);
+		let bound = match wdl {
+			crate::tablebase::Wdl::Win => Bound::Lower,
+			crate::tablebase::Wdl::Loss => Bound::Upper,
+			crate::tablebase::Wdl::Draw => Bound::Exact,
+		};
+		if bound == Bound::Exact
+			|| (bound == Bound::Lower && score >= beta)
+			|| (bound == Bound::Upper && score <= alpha)
+		{
+			let tb_depth = (depth + 6).min(MAX_PLY as i32 - 1);
+			search_data
+				.shared_data
+				.tt
+				.store(hash, Move::NONE, tb_depth, score, bound, ply, tt_pv);
+			return score;
+		}
+		if Node::PV {
+			if bound == Bound::Lower {
+				tb_min = score;
+				alpha = alpha.max(score);
+			} else {
+				tb_max = score;
+			}
+		}
+	}
+
 	let in_check = search_data.board.in_check();
 
 	let static_eval = if in_check {
@@ -296,7 +351,7 @@ fn search<Node: NodeType>(
 		let raw_eval = search_data.evaluate();
 		// /32 failed SPRT (-33 with the fail-low fix), /64 passed
 		let correction: i32 = search_data.correction();
-		(raw_eval + correction).clamp(-Score::MATE_IN_MAX + 1, Score::MATE_IN_MAX - 1)
+		(raw_eval + correction).clamp(-Score::TB_WIN_IN_MAX + 1, Score::TB_WIN_IN_MAX - 1)
 	};
 
 	search_data.stack[ply].static_eval = if in_check { Score::NONE } else { static_eval };
@@ -408,6 +463,10 @@ fn search<Node: NodeType>(
 		}
 		// MultiPV: moves an earlier line already took
 		if Node::ROOT && search_data.root_excluded.contains(&mv) {
+			continue;
+		}
+		// Syzygy: at a root in the tablebases, only the best-ranked moves
+		if Node::ROOT && !search_data.root_tb.is_empty() && !search_data.root_tb.iter().any(|&(m, _)| m == mv) {
 			continue;
 		}
 
@@ -755,6 +814,11 @@ fn search<Node: NodeType>(
 			return Score::mated_in(ply);
 		}
 		return 0;
+	}
+
+	// Syzygy: a PV node keeps the tables' bound (see the probe)
+	if Node::PV {
+		best_score = best_score.clamp(tb_min, tb_max);
 	}
 
 	// MultiPV lines after the first are searches with root moves left out: keep them out of the TT and histories

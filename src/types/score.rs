@@ -10,6 +10,9 @@ impl Score {
 	pub const MATE: ScoreType = 32000;
 
 	pub const MATE_IN_MAX: ScoreType = Self::MATE - MAX_PLY as ScoreType;
+	/// Syzygy tablebase win (`tablebase::tb_score`: TB_WIN - ply): below every mate, above every evaluation
+	pub const TB_WIN: ScoreType = Self::MATE_IN_MAX - 1;
+	pub const TB_WIN_IN_MAX: ScoreType = Self::TB_WIN - MAX_PLY as ScoreType;
 
 	pub const fn mated_in(ply: i32) -> ScoreType {
 		(ply as ScoreType) - Self::MATE
@@ -34,10 +37,10 @@ impl Score {
 
 	/// UCI_ShowWDL: win / draw / loss per mille for an internal score
 	pub fn to_wdl(score: ScoreType, material: i32) -> (i32, i32, i32) {
-		if score >= Self::MATE_IN_MAX {
+		if score >= Self::TB_WIN_IN_MAX {
 			return (1000, 0, 0);
 		}
-		if score <= -Self::MATE_IN_MAX {
+		if score <= -Self::TB_WIN_IN_MAX {
 			return (0, 0, 1000);
 		}
 		let (a, b) = Self::wdl_params(material);

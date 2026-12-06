@@ -98,6 +98,7 @@ impl ThreadPool {
 		let shared = Arc::clone(&self.vector[0].shared_data);
 		shared.tt.new_search();
 		shared.nodes.reset();
+		shared.tb_hits.store(0, std::sync::atomic::Ordering::Relaxed);
 
 		let mut best = Move::NONE;
 

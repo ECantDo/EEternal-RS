@@ -207,9 +207,10 @@ impl TranspositionTable {
 
 	fn to_tt_score(score: i32, ply: i32) -> i32 {
 		use crate::types::score::Score;
-		if score >= Score::MATE_IN_MAX {
+		// mates and tablebase wins/losses are distances from the root: stored as distances from this node
+		if score >= Score::TB_WIN_IN_MAX {
 			score + ply
-		} else if score <= -Score::MATE_IN_MAX {
+		} else if score <= -Score::TB_WIN_IN_MAX {
 			score - ply
 		} else {
 			score
@@ -218,9 +219,9 @@ impl TranspositionTable {
 
 	fn from_tt_score(score: i32, ply: i32) -> i32 {
 		use crate::types::score::Score;
-		if score >= Score::MATE_IN_MAX {
+		if score >= Score::TB_WIN_IN_MAX {
 			score - ply
-		} else if score <= -Score::MATE_IN_MAX {
+		} else if score <= -Score::TB_WIN_IN_MAX {
 			score + ply
 		} else {
 			score
