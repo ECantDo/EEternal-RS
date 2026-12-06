@@ -210,14 +210,38 @@ pub fn try_init_embedded() -> bool {
 /// Mirrors `initNNUE(filename)` - loads a network from disk at runtime, e.g.
 /// via `setoption name EvalFile value <path>`. The file's size says whether
 /// it's a big or a small net; it replaces that one, and searches switch to it.
+/// Loads `bytes` into `slot`, unless the net there already has exactly these weights. Loaded nets are never freed,
+/// and testers resend every option before each game (fastchess does): without this check each game kept another
+/// copy of the same net, ~3 MB a game per engine (0505, 2026-12-06: 40 engines at ~700 MB each ran the box out
+/// of memory).
+fn load_unless_same<const H: usize>(
+	slot: &RwLock<Option<&'static NNUEParams<H>>>,
+	bytes: &[u8],
+) -> Result<(), String> {
+	if let Some(current) = *slot.read().unwrap() {
+		// SAFETY: `NNUEParams` is `#[repr(C)]` plain `i16` arrays, so its memory is exactly its file bytes
+		let current_bytes = unsafe {
+			std::slice::from_raw_parts(
+				(current as *const NNUEParams<H>).cast::<u8>(),
+				size_of::<NNUEParams<H>>(),
+			)
+		};
+		if current_bytes == bytes {
+			return Ok(());
+		}
+	}
+	*slot.write().unwrap() = Some(params_from_bytes(bytes)?);
+	Ok(())
+}
+
 pub fn init_from_file(path: &str) -> Result<NetSize, String> {
 	let bytes =
 		std::fs::read(path).map_err(|e| format!("Failed to open NNUE file '{path}': {e}"))?;
 	let net = if bytes.len() == size_of::<NNUEParams<BIG_HIDDEN>>() {
-		*BIG_PARAMS.write().unwrap() = Some(params_from_bytes(&bytes)?);
+		load_unless_same(&BIG_PARAMS, &bytes)?;
 		NetSize::Big
 	} else if bytes.len() == size_of::<NNUEParams<SMALL_HIDDEN>>() {
-		*SMALL_PARAMS.write().unwrap() = Some(params_from_bytes(&bytes)?);
+		load_unless_same(&SMALL_PARAMS, &bytes)?;
 		NetSize::Small
 	} else {
 		return Err(format!(
