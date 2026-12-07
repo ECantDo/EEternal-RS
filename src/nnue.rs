@@ -80,9 +80,8 @@ const L1_ONE: i32 = 127 * QL1;
 pub const QH: i32 = 64;
 /// 1.0 for the hidden activations and for layer 2 and 3's sums and biases
 const ONE: i32 = 127 * QH;
-/// Output x SCALE = centipawns. Must match the trainer's SCALE for these nets: 233, K(58) of the scale-by-material fit
-/// (wdl_fit, 235M positions of iterations 1-4, 2026-11-01; master's nets use 400)
-pub const SCALE: i32 = 233;
+/// Output x SCALE = centipawns. Must match the trainer's SCALE (400, like master's nets)
+pub const SCALE: i32 = 400;
 
 // pairwise works on 32 values per side at a time, so each half must be a multiple of 32
 const _: () = assert!(BIG_HIDDEN % 64 == 0 && SMALL_HIDDEN % 64 == 0);
