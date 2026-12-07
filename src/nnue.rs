@@ -387,8 +387,7 @@ fn permute<const H: usize>(bytes: &[u8], boards: &[Board]) -> Result<(Vec<u8>, S
 
 	let mut counts = vec![0u64; H / 2];
 	for board in boards {
-		net.reset(board);
-		let acc = &net.stack[net.index].accumulator;
+		let acc = net.pairwise_input(board);
 		for side in [&acc.white, &acc.black] {
 			for (i, count) in counts.iter_mut().enumerate() {
 				*count += pair_active(side, i) as u64;
@@ -401,8 +400,7 @@ fn permute<const H: usize>(bytes: &[u8], boards: &[Board]) -> Result<(Vec<u8>, S
 	// How many groups of 4 layer 1 has to run, before and after
 	let (mut before, mut after) = (0u64, 0u64);
 	for board in boards {
-		net.reset(board);
-		let acc = &net.stack[net.index].accumulator;
+		let acc = net.pairwise_input(board);
 		for side in [&acc.white, &acc.black] {
 			for g in 0..H / 8 {
 				before += (4 * g..4 * g + 4).any(|i| pair_active(side, i)) as u64;
@@ -1787,14 +1785,17 @@ fn piece_bitboards(board: &Board) -> [[Bitboard; 6]; 2] {
 	out
 }
 
-/// Input rows of the threat pairs, for one perspective
-fn threat_rows_of(keys: impl Iterator<Item = u32>, persp: Color, flip: bool, out: &mut Vec<usize>) {
-	for key in keys {
+/// Input rows of the threat pairs, for one perspective, written to the front of `out`; returns how many
+fn threat_rows_of(keys: &[u32], persp: Color, flip: bool, out: &mut [usize]) -> usize {
+	let mut n = 0;
+	for &key in keys {
 		let (a, from, q, to) = crate::nnue_threats::unpack(key);
 		if let Some(i) = crate::nnue_threats::feature(persp, flip, a, from, q, to) {
-			out.push(THREAT_OFFSET + i);
+			out[n] = THREAT_OFFSET + i;
+			n += 1;
 		}
 	}
+	n
 }
 
 /// One net's parameters and accumulator stack
@@ -1803,6 +1804,16 @@ struct Network<const H: usize> {
 	stack: Box<[StackEntry<H>]>,
 	index: usize,
 	finny: FinnyTable<H>,
+	/// `ensure_threats`' working lists, kept here so an eval allocates nothing
+	threat_scratch: Box<ThreatScratch>,
+}
+
+/// The pairs gone and new since the ply the threat accumulator is updated from, and the rows to add and remove
+struct ThreatScratch {
+	gone: [u32; crate::nnue_threats::MAX_THREATS],
+	new: [u32; crate::nnue_threats::MAX_THREATS],
+	add: [usize; crate::nnue_threats::MAX_THREATS],
+	sub: [usize; crate::nnue_threats::MAX_THREATS],
 }
 
 impl<const H: usize> Network<H> {
@@ -1812,12 +1823,35 @@ impl<const H: usize> Network<H> {
 			stack: vec![StackEntry::default(); MAX_PLY + 1].into_boxed_slice(),
 			index: 0,
 			finny: FinnyTable::new(),
+			threat_scratch: Box::new(ThreatScratch {
+				gone: [0; crate::nnue_threats::MAX_THREATS],
+				new: [0; crate::nnue_threats::MAX_THREATS],
+				add: [0; crate::nnue_threats::MAX_THREATS],
+				sub: [0; crate::nnue_threats::MAX_THREATS],
+			}),
 		}
 	}
 
 	fn reset(&mut self, board: &Board) {
 		self.index = 0;
 		self.full_refresh(board);
+	}
+
+	/// `board`'s accumulator as pairwise sees it: with threat inputs, the piece and threat accumulators summed (for
+	/// `permute`'s statistics)
+	fn pairwise_input(&mut self, board: &Board) -> Accumulator<H> {
+		self.reset(board);
+		let mut sum = self.stack[self.index].accumulator;
+		if THREATS && let Some(params) = self.parameters {
+			self.ensure_threats(params, board);
+			let entry = &self.stack[self.index];
+			for (out, t) in [(&mut sum.white, &entry.threat.white), (&mut sum.black, &entry.threat.black)] {
+				for (o, &v) in out.iter_mut().zip(t.iter()) {
+					*o = o.wrapping_add(v);
+				}
+			}
+		}
+		sum
 	}
 
 	fn full_refresh(&mut self, board: &Board) {
@@ -1905,19 +1939,24 @@ impl<const H: usize> Network<H> {
 		];
 		let (before, after) = self.stack.split_at_mut(index);
 		let entry = &mut after[0];
-		let parent = before.last().filter(|p| p.threat_ok);
+		let scratch = &mut *self.threat_scratch;
+		// Update from the nearest ply above whose threat accumulator is up to date: the lists are sorted sets, so the
+		// difference works from any ancestor, not only the parent (search often skips evaluating a ply)
+		let base = before.iter().rev().find(|p| p.threat_ok);
 
-		// the pairs only in the parent (removed) and only here (added), both lists being sorted
-		let (mut gone, mut new) = (Vec::new(), Vec::new());
-		if let Some(p) = parent {
-			let (a, b) = (p.threats.as_slice(), list.as_slice());
+		// the pairs only there (gone) and only here (new)
+		let (mut gone, mut new) = (0, 0);
+		if let Some(b) = base {
+			let (a, l) = (b.threats.as_slice(), list.as_slice());
 			let (mut i, mut j) = (0, 0);
-			while i < a.len() || j < b.len() {
-				if j == b.len() || (i < a.len() && a[i] < b[j]) {
-					gone.push(a[i]);
+			while i < a.len() || j < l.len() {
+				if j == l.len() || (i < a.len() && a[i] < l[j]) {
+					scratch.gone[gone] = a[i];
+					gone += 1;
 					i += 1;
-				} else if i == a.len() || b[j] < a[i] {
-					new.push(b[j]);
+				} else if i == a.len() || l[j] < a[i] {
+					scratch.new[new] = l[j];
+					new += 1;
 					j += 1;
 				} else {
 					i += 1;
@@ -1925,29 +1964,28 @@ impl<const H: usize> Network<H> {
 				}
 			}
 		}
+		// a long way back the difference can be bigger than the position itself: then build from zero
+		let diff = base.filter(|_| gone + new < list.len);
 
 		let zero = [0i16; H];
-		let (mut add, mut sub) = (Vec::with_capacity(64), Vec::with_capacity(64));
 		for (p, persp) in [Color::White, Color::Black].into_iter().enumerate() {
-			add.clear();
-			sub.clear();
 			let out = match persp {
 				Color::White => &mut entry.threat.white,
 				Color::Black => &mut entry.threat.black,
 			};
-			match parent {
-				Some(par) if par.threat_flip[p] == flip[p] => {
-					threat_rows_of(new.iter().copied(), persp, flip[p], &mut add);
-					threat_rows_of(gone.iter().copied(), persp, flip[p], &mut sub);
+			match diff {
+				Some(b) if b.threat_flip[p] == flip[p] => {
+					let na = threat_rows_of(&scratch.new[..new], persp, flip[p], &mut scratch.add);
+					let ns = threat_rows_of(&scratch.gone[..gone], persp, flip[p], &mut scratch.sub);
 					let input = match persp {
-						Color::White => &par.threat.white,
-						Color::Black => &par.threat.black,
+						Color::White => &b.threat.white,
+						Color::Black => &b.threat.black,
 					};
-					forward::replay_rows(input, out, params, &add, &sub);
+					forward::replay_rows(input, out, params, &scratch.add[..na], &scratch.sub[..ns]);
 				}
 				_ => {
-					threat_rows_of(list.as_slice().iter().copied(), persp, flip[p], &mut add);
-					forward::replay_rows(&zero, out, params, &add, &sub);
+					let na = threat_rows_of(list.as_slice(), persp, flip[p], &mut scratch.add);
+					forward::replay_rows(&zero, out, params, &scratch.add[..na], &[]);
 				}
 			}
 		}
