@@ -178,7 +178,9 @@ impl SearchData {
 	pub fn new_search(&mut self) {
 		self.completed_depth = 0;
 		self.killers = Killers::default();
-		self.nnue.reset(&self.board);
+		// reload, not reset: picks up a net loaded with `setoption EvalFile` since this thread was made (without it the
+		// first search after the option, before any ucinewgame, ran on the old net, or on none in a threats build)
+		self.nnue.reload(&self.board);
 		self.pv_table.clear(0);
 		self.root_move = RootMove::default();
 	}
