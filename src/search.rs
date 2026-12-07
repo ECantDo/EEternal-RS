@@ -1,13 +1,21 @@
-use crate::history::noisy_key;
-use crate::params::*;
-use crate::search::move_ordering::MovePicker;
-use crate::search::qsearch::qsearch;
-use crate::search::search_types::LMR_TABLE;
-use crate::types::score::is_valid;
 use crate::{
-	search::search_types::SearchData,
+	board::generate_moves::AllMoves,
+	history::noisy_key,
+	params,
+	search::{
+		move_ordering::{MovePicker, score_noisy},
+		qsearch::qsearch,
+		search_types::{LMR_TABLE, RootMove, SearchData},
+	},
 	time_manager::Limits,
-	types::{MAX_PLY, moves::Move, score::Score, tt::Bound},
+	types::{
+		MAX_PLY,
+		moves::Move,
+		piece::Piece,
+		score::{Score, is_valid},
+		square::Square,
+		tt::Bound,
+	},
 };
 use std::sync::atomic::Ordering;
 
@@ -53,6 +61,12 @@ impl NodeType for NonPV {
 	const ROOT: bool = false;
 }
 
+/// Index into `SearchData::root_nodes` (from and to squares; promotions to different pieces share a slot)
+#[inline]
+pub fn root_index(mv: Move) -> usize {
+	mv.from() as usize | ((mv.to() as usize) << 6)
+}
+
 /// A search on one thread
 pub fn start_search<Display: DisplayOutput>(search_data: &mut SearchData) -> Move {
 	search_data.shared_data.tt.new_search();
@@ -72,68 +86,143 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 	search_data.root_move.mv = Move::NONE;
 
 	search_data.pv_table.clear(0);
+	search_data.root_nodes.fill(0);
+	search_data.multipv_lines.clear();
 
-	let mut prev_score: i32 = 0;
+	// Syzygy: a root position in the tablebases searches only its best-ranked moves (DTZ ranking converts a win by
+	// itself, so the search then stops probing; with only WDL tables it keeps probing to find the way)
+	search_data.root_tb.clear();
+	search_data.tb_probe_in_search = true;
+	if let Some(ranking) =
+		crate::tablebase::rank_root(&search_data.board, search_data.board.draw_by_repetition())
+	{
+		search_data.tb_probe_in_search = !ranking.dtz;
+		// every thread ranks the root itself; count it once
+		if search_data.thread_id == 0 {
+			search_data.shared_data.tb_hits.fetch_add(ranking.probed as u64, Ordering::Relaxed);
+		}
+		search_data.root_tb = ranking.moves;
+	}
+
+	// Single-reply TM is off (SPRT 0378 H0, -10.6 +/- 9.2): with a clock running and only one legal move, play it
+	// after depth 1
+	// let single_reply = matches!(search_data.time_manager.limits(), Limits::Fischer(..) | Limits::Cyclic(..))
+	// 	&& search_data.board.generate_all_legal_moves::<AllMoves>().len() == 1;
+
+	// MultiPV: search this many root lines per depth, each excluding the moves of the lines before it
+	let lines_wanted = search_data
+		.shared_data
+		.multi_pv
+		.load(Ordering::Relaxed)
+		.min(search_data.board.generate_all_legal_moves::<AllMoves>().len())
+		.min(if search_data.root_tb.is_empty() { usize::MAX } else { search_data.root_tb.len() })
+		.max(1);
+	let mut prev_scores: Vec<i32> = vec![0; lines_wanted];
+	let mut depth_lines: Vec<RootMove> = Vec::with_capacity(lines_wanted);
 
 	for root_depth in 1..=max_depth {
 		search_data.root_move.previous_score = search_data.root_move.score;
 		search_data.sel_depth = 0;
+		search_data.root_excluded.clear();
+		depth_lines.clear();
 
-		// ============ Aspiration Windows ============
-		// Search a narrow window around the last score, widening on fail high/low.
-		// Shallow depths are too noisy, so they use the full window.
-		let mut delta = ASP_DELTA;
-		let (mut alpha, mut beta) = if root_depth >= ASP_MIN_DEPTH {
-			(
-				(prev_score - delta).max(-Score::INF),
-				(prev_score + delta).min(Score::INF),
-			)
-		} else {
-			(-Score::INF, Score::INF)
-		};
-
-		let score = loop {
-			let score = search::<Root>(search_data, alpha, beta, root_depth as i32, 0, false);
-
-			if score.abs() >= Score::NONE || search_data.shared_data.stop.load(Ordering::Relaxed) {
-				break score;
+		for pv_idx in 0..lines_wanted {
+			if pv_idx > 0 {
+				search_data.root_excluded.push(depth_lines[pv_idx - 1].mv);
+				search_data.root_move = RootMove::default();
 			}
+			let prev_score = prev_scores[pv_idx];
 
-			if score <= alpha {
-				beta = (alpha + beta) / 2;
-				alpha = (score - delta).max(-Score::INF);
-			} else if score >= beta {
-				beta = (score + delta).min(Score::INF);
+			// ============ Aspiration Windows ============
+			// Search a narrow window around the last score, widening on fail high/low.
+			// Shallow depths are too noisy, so they use the full window.
+			let mut delta = params::ASP_DELTA;
+			let (mut alpha, mut beta) = if root_depth >= params::ASP_MIN_DEPTH {
+				(
+					(prev_score - delta).max(-Score::INF),
+					(prev_score + delta).min(Score::INF),
+				)
 			} else {
-				break score;
+				(-Score::INF, Score::INF)
+			};
+
+			let score = loop {
+				let score = search::<Root>(search_data, alpha, beta, root_depth as i32, 0, false);
+
+				if score.abs() >= Score::NONE || search_data.shared_data.stop.load(Ordering::Relaxed) {
+					break score;
+				}
+
+				if score <= alpha {
+					beta = (alpha + beta) / 2;
+					alpha = (score - delta).max(-Score::INF);
+				} else if score >= beta {
+					beta = (score + delta).min(Score::INF);
+				} else {
+					break score;
+				}
+
+				delta += delta / 2;
+				if delta > params::ASP_MAX_DELTA {
+					alpha = -Score::INF;
+					beta = Score::INF;
+				}
+			};
+
+			// A NONE-ish score means we bailed mid-search (time/stop). root_move
+			// already reflects the best move found before the cutoff, so just
+			// report it and go home.
+			if score.abs() >= Score::NONE || search_data.shared_data.stop.load(Ordering::Relaxed) {
+				if pv_idx > 0 {
+					// line 1 of this depth is complete: that's the move (its info was the last depth's lines)
+					search_data.root_move = depth_lines[0].clone();
+					search_data.root_excluded.clear();
+				} else if Display::DISPLAY {
+					crate::outln!("{}", search_data.to_uci_info());
+				}
+				return search_data.root_move.mv;
 			}
 
-			delta += delta / 2;
-			if delta > ASP_MAX_DELTA {
-				alpha = -Score::INF;
-				beta = Score::INF;
-			}
-		};
-
-		// A NONE-ish score means we bailed mid-search (time/stop). root_move
-		// already reflects the best move found before the cutoff, so just
-		// report it and go home.
-		if score.abs() >= Score::NONE || search_data.shared_data.stop.load(Ordering::Relaxed) {
-			if Display::DISPLAY {
-				println!("{}", search_data.to_uci_info());
-			}
-			return search_data.root_move.mv;
+			prev_scores[pv_idx] = score;
+			depth_lines.push(search_data.root_move.clone());
 		}
 
-		prev_score = score;
+		search_data.root_excluded.clear();
+		if lines_wanted > 1 {
+			// a later line can come out ahead of an earlier one (aspiration / instability): best first, like Stockfish
+			depth_lines.sort_by(|x, y| y.score.cmp(&x.score));
+			for (i, line) in depth_lines.iter().enumerate() {
+				prev_scores[i] = line.score;
+			}
+			let previous_score = search_data.root_move.previous_score;
+			search_data.root_move = depth_lines[0].clone();
+			search_data.root_move.previous_score = previous_score;
+			// kept for callers that want every line (datagen branching), not just the best move
+			search_data.multipv_lines.clone_from(&depth_lines);
+		}
+
 		search_data.completed_depth = root_depth;
 		if Display::DISPLAY {
-			println!("{}", search_data.to_uci_info());
+			for (i, line) in depth_lines.iter().enumerate() {
+				crate::outln!("{}", search_data.line_uci_info(line, i + 1));
+			}
 		}
+
+		// Node TM: spend less time when the best move took most of this thread's effort, more when it didn't
+		let best_nodes = search_data.root_nodes[root_index(search_data.root_move.mv)];
+		let total_nodes = search_data.thread_nodes().max(1);
+		search_data.time_manager.update_scale(
+			root_depth,
+			search_data.root_move.mv,
+			search_data.root_move.score,
+			best_nodes as f64 / total_nodes as f64,
+		);
+
 		if search_data
 			.time_manager
 			.soft_limit_exceeded(&*search_data.shared_data)
 			|| search_data.shared_data.stop.load(Ordering::Relaxed)
+		// || single_reply
 		{
 			break;
 		}
@@ -146,8 +235,10 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 		// Only when there's a clock to save time on (or `go mate`): infinite, depth, nodes and movetime keep searching.
 		if root_depth >= 6
 			&& search_data.root_move.score.abs() >= Score::MATE_IN_MAX
-			&& matches!(search_data.time_manager.limits(), Limits::Fischer(..) | Limits::Cyclic(..) | Limits::Mate(_))
-		{
+			&& matches!(
+				search_data.time_manager.limits(),
+				Limits::Fischer(..) | Limits::Cyclic(..) | Limits::Mate(_)
+			) {
 			return search_data.root_move.mv;
 		}
 	}
@@ -166,7 +257,10 @@ fn search<Node: NodeType>(
 	debug_assert!(ply as usize <= MAX_PLY);
 	debug_assert!(-Score::INF <= alpha && alpha < beta && beta <= Score::INF);
 
-	search_data.shared_data.nodes.increment(search_data.thread_id);
+	search_data
+		.shared_data
+		.nodes
+		.increment(search_data.thread_id);
 	search_data.sel_depth = search_data.sel_depth.max(ply as usize + 1);
 
 	if !Node::ROOT && Node::PV {
@@ -197,27 +291,67 @@ fn search<Node: NodeType>(
 		.tt
 		.probe(hash, depth, alpha, beta, ply);
 
+	let tt_pv = Node::PV || tt_probe.tt_pv;
+
+	let excluded = search_data.stack[ply].excluded;
+
+	// If the score is `some` - then we have a valid TT move and just return it
 	if let Some(score) = tt_probe.score {
 		// Don't cut PV nodes short on a TT hit — we need to walk this line
 		// ourselves to build an accurate principal variation, not just know
 		// its final score.
-		if !Node::PV {
+		if !Node::PV && excluded == Move::NONE {
 			return score;
 		}
 	}
+	// ============ Syzygy Probe ============
+	// Right after a capture or pawn move with few enough pieces left: the tables' result instead of a search.
+	// A win is a lower bound and a loss an upper bound (the score is "TB win in this many plies", a mate could still
+	// be better); a draw is exact. PV nodes that can't cut keep the bound for the end of the node.
+	let mut tb_min = -Score::INF;
+	let mut tb_max = Score::INF;
+	if !Node::ROOT
+		&& excluded == Move::NONE
+		&& search_data.tb_probe_in_search
+		&& let Some(wdl) = crate::tablebase::probe_wdl(&search_data.board)
+	{
+		search_data.shared_data.tb_hits.fetch_add(1, Ordering::Relaxed);
+		let score = crate::tablebase::tb_score(wdl, ply);
+		let bound = match wdl {
+			crate::tablebase::Wdl::Win => Bound::Lower,
+			crate::tablebase::Wdl::Loss => Bound::Upper,
+			crate::tablebase::Wdl::Draw => Bound::Exact,
+		};
+		if bound == Bound::Exact
+			|| (bound == Bound::Lower && score >= beta)
+			|| (bound == Bound::Upper && score <= alpha)
+		{
+			let tb_depth = (depth + 6).min(MAX_PLY as i32 - 1);
+			search_data
+				.shared_data
+				.tt
+				.store(hash, Move::NONE, tb_depth, score, bound, ply, tt_pv);
+			return score;
+		}
+		if Node::PV {
+			if bound == Bound::Lower {
+				tb_min = score;
+				alpha = alpha.max(score);
+			} else {
+				tb_max = score;
+			}
+		}
+	}
+
 	let in_check = search_data.board.in_check();
-	let stm = search_data.board.side_to_move();
 
 	let static_eval = if in_check {
 		-Score::INF
 	} else {
 		let raw_eval = search_data.evaluate();
 		// /32 failed SPRT (-33 with the fail-low fix), /64 passed
-		let correction: i32 = search_data
-			.pawn_correction_history
-			.get(stm, search_data.board.pawn_key())
-			/ CORRHIST_DIV;
-		(raw_eval + correction).clamp(-Score::MATE_IN_MAX + 1, Score::MATE_IN_MAX - 1)
+		let correction: i32 = search_data.correction();
+		(raw_eval + correction).clamp(-Score::TB_WIN_IN_MAX + 1, Score::TB_WIN_IN_MAX - 1)
 	};
 
 	search_data.stack[ply].static_eval = if in_check { Score::NONE } else { static_eval };
@@ -235,7 +369,7 @@ fn search<Node: NodeType>(
 	let improving: bool = improvement > 0;
 
 	// IIR
-	if depth >= IIR_MIN_DEPTH && tt_probe.best_move == Move::NONE && (Node::PV || cut_node) {
+	if depth >= params::IIR_MIN_DEPTH && tt_probe.best_move == Move::NONE && (Node::PV || cut_node) {
 		depth -= 1;
 	}
 
@@ -245,7 +379,7 @@ fn search<Node: NodeType>(
 	// Razoring
 	#[cfg(feature = "razoring")]
 	if !Node::PV && !in_check && alpha < 2048 && !tt_probe.best_move.is_quiet() {
-		if static_eval < alpha - RAZOR_BASE - RAZOR_DEPTH2_MULT * depth2 {
+		if static_eval < alpha - params::RAZOR_BASE - params::RAZOR_DEPTH2_MULT * depth2 {
 			return qsearch::<NonPV>(search_data, alpha, beta, ply);
 		}
 	}
@@ -254,24 +388,27 @@ fn search<Node: NodeType>(
 	// Reverse futility pruning
 	if !Node::PV
 		&& !in_check
-		&& static_eval - RFP_MARGIN * (depth - improving as i32) >= beta
-		&& depth <= RFP_MAX_DEPTH
+		&& static_eval - params::RFP_MARGIN * (depth - improving as i32) >= beta
+		&& depth <= params::RFP_MAX_DEPTH
 		&& beta.abs() < Score::MATE_IN_MAX
 	{
-		return lerp(static_eval, beta, RFP_LERP);
+		return lerp(static_eval, beta, params::RFP_LERP);
 	}
 
 	// =============================================================================================
 	// Null move
 	if cut_node
 		&& !in_check
-		&& depth >= NMP_MIN_DEPTH
+		&& excluded == Move::NONE
+		&& depth >= params::NMP_MIN_DEPTH
 		&& (static_eval >= beta)
 		&& beta.abs() < Score::MATE_IN_MAX
 		&& search_data.board.has_non_pawn_material()
 	{
-		let r = NMP_BASE_REDUCTION + depth / NMP_DEPTH_DIV;
+		let r = params::NMP_BASE_REDUCTION + depth / params::NMP_DEPTH_DIV;
 		search_data.board.make_null_move();
+		search_data.stack[ply].moved_piece = Piece::None;
+		search_data.stack[ply].moved_to = Square::A1;
 		let score = -search::<NonPV>(search_data, -beta, -beta + 1, depth - r, ply + 1, false);
 		search_data.board.undo_null_move();
 
@@ -320,20 +457,85 @@ fn search<Node: NodeType>(
 	let mut noisy_moves_tried_len: usize = 0;
 
 	while let Some(mv) = picker.next(search_data) {
+		// Skip the excluded move
+		if mv == excluded {
+			continue;
+		}
+		// MultiPV: moves an earlier line already took
+		if Node::ROOT && search_data.root_excluded.contains(&mv) {
+			continue;
+		}
+		// Syzygy: at a root in the tablebases, only the best-ranked moves
+		if Node::ROOT && !search_data.root_tb.is_empty() && !search_data.root_tb.iter().any(|&(m, _)| m == mv) {
+			continue;
+		}
+
 		let is_quiet = mv.is_quiet();
+		// let checking: bool = search_data.board.is_checking_move(mv);
+		let moved_piece = search_data.board.get_piece_on_square(mv.from());
+
+		let hist = if is_quiet {
+			search_data.score_quiet_move(mv, moved_piece, ply)
+		} else {
+			score_noisy(search_data, mv)
+		};
+
+		let mut se_ext: Option<i32> = None;
+		if !Node::ROOT && mv == tt_probe.best_move
+			&& search_data.stack[ply].excluded == Move::NONE // No current SE
+			&& depth >= params::SE_MIN_DEPTH
+			&& tt_probe.depth >= depth - params::SE_TT_DEPTH_MARGIN
+			&& matches!(tt_probe.bound, Bound::Lower | Bound::Exact)
+			&& tt_probe.tt_score.abs() < Score::MATE_IN_MAX
+		{
+			let singular_beta = tt_probe.tt_score - params::SE_BETA_MULT * depth;
+			let singular_depth = (depth - 1) / 2;
+
+			search_data.stack[ply].excluded = mv;
+			let score = search::<NonPV>(
+				search_data,
+				singular_beta - 1,
+				singular_beta,
+				singular_depth,
+				ply,
+				cut_node,
+			);
+
+			search_data.stack[ply].excluded = Move::NONE;
+
+			// Search aborted
+			if score.abs() >= Score::NONE {
+				return score;
+			}
+
+			if !Node::PV && depth < params::SE_DOUBLE_DEPTH && score < singular_beta - params::SE_DOUBLE_MARGIN {
+				se_ext = Some(2);
+			} else if score < singular_beta {
+				se_ext = Some(1);
+			} else if singular_beta >= beta {
+				return singular_beta; // Multicut
+			}
+			// TODO: SPRT this separately to just extending - triggers very rarely, unlikely to be better
+			// else if tt_probe.tt_score >= beta {
+			// 	se_ext = Some(-1);
+			// }
+		}
+
+		search_data.stack[ply].moved_piece = moved_piece;
+		search_data.stack[ply].moved_to = mv.to();
 
 		// =========================================================================================
 		// SEE Pruning
 		if !Node::ROOT // Doing things at the root is bad
 			&& best_score > -Score::MATE_IN_MAX // ah
-			&& depth <= SEE_PRUNE_MAX_DEPTH
+			&& depth <= params::SEE_PRUNE_MAX_DEPTH
 		// Only near the leaves where these types of moves would be bad to look at
 		// && !mv.is_quiet_promotion() // Sprt failed
 		{
 			let threshold = if is_quiet {
-				SEE_QUIET_MARGIN * depth
+				params::SEE_QUIET_MARGIN * depth
 			} else {
-				SEE_NOISY_MARGIN * depth2
+				params::SEE_NOISY_MARGIN * depth2
 			};
 			if search_data.board.see(mv) < threshold {
 				continue;
@@ -348,7 +550,7 @@ fn search<Node: NodeType>(
 			&& is_quiet
 			&& best_score > -Score::MATE_IN_MAX
 			&& !mv.is_promotion()
-			&& (moves_searched as i32) >= (LMP_BASE + depth2) / (1 + !improving as i32)
+			&& (moves_searched as i32) >= (params::LMP_BASE + depth2) / (1 + !improving as i32)
 		{
 			picker.skip_quiets();
 			continue;
@@ -361,41 +563,77 @@ fn search<Node: NodeType>(
 			&& is_quiet
 			&& !mv.is_promotion()
 			&& best_score > -Score::MATE_IN_MAX
-			&& depth <= QFP_MAX_DEPTH
-			&& static_eval + QFP_BASE + QFP_DEPTH_MULT * depth <= alpha
+			&& depth <= params::QFP_MAX_DEPTH
+			&& static_eval + params::QFP_BASE + params::QFP_DEPTH_MULT * depth + hist / params::QFP_HIST_DIV <= alpha
+		// TODO: Hist 3
 		{
 			picker.skip_quiets();
 			continue;
 		}
 
-		search_data.make_move(mv);
+		// =========================================================================================
+		// History Pruning
+		if !Node::ROOT
+			&& !in_check
+			&& is_quiet
+			&& best_score > -Score::MATE_IN_MAX
+			&& depth <= params::HP_MAX_DEPTH
+			&& hist < -params::HP_MARGIN * depth
+		{
+			continue;
+		}
 
+		// Start loading the child's TT cluster now: make_move (board, threats, NNUE delta) runs
+		// while it's on its way, instead of the child stalling on it at its probe
 		#[cfg(feature = "prefetch")]
 		search_data
 			.shared_data
 			.tt
-			.prefetch(search_data.board.hash());
+			.prefetch(search_data.board.key_after(mv));
 
-		let mut check_extensions: i32 = 0;
+		// Node TM: count how much effort each root move takes
+		let root_nodes_before = if Node::ROOT {
+			search_data.thread_nodes()
+		} else {
+			0
+		};
+
+		search_data.make_move(mv);
+
+		let checking = search_data.board.in_check();
+
+		let extentions: i32 = match se_ext {
+			Some(x) => x,
+			None => checking as i32, // Check extensions
+		};
+
 		let mut lmr_reductions: i32 = 0;
-		if search_data.board.in_check() {
-			check_extensions = 1; // Check extensions
-		}
-		if depth >= LMR_MIN_DEPTH && moves_searched >= LMR_MIN_MOVES {
-			// search the first 3 moves in full, then LMR
+
+		// else if moved_piece.piece_type() == PieceType::Pawn && (mv.to().get_rank() == Rank::R7 || mv.to().get_rank() == Rank::R2){
+		// 	extentions = 1;
+		// }
+		if depth >= params::LMR_MIN_DEPTH && moves_searched >= params::LMR_MIN_MOVES {
+			// search the first 3 moves in full, then LMR <- SPSA now says 4
 			// Only do LMR when not in check? (might be better)
 			lmr_reductions = LMR_TABLE[depth as usize][moves_searched];
+			if moves_searched >= params::LMR_NOT_IMPROVING_MIN_MOVES {
+				lmr_reductions += params::LMR_NOT_IMPROVING * !improving as i32;
+			}
 
-			// TODO: Try this
-			if moves_searched >= LMR_NOT_IMPROVING_MIN_MOVES {
-				lmr_reductions += LMR_NOT_IMPROVING * !improving as i32;
+			if is_quiet {
+				lmr_reductions -= hist * params::LMR_HIST_MULT / 1024;
+			}
+
+			if tt_pv {
+				lmr_reductions -= params::LMR_TT_PV;
 			}
 
 			lmr_reductions /= 1024;
+			lmr_reductions = lmr_reductions.clamp(0, depth - 1);
 		}
 
 		// ===================== SEARCH ====================
-		let new_depth = depth + check_extensions - 1 - lmr_reductions;
+		let new_depth = depth + extentions - 1 - lmr_reductions;
 		let mut score: i32;
 		if moves_searched == 0 && Node::PV {
 			// PV is true for Root
@@ -424,7 +662,7 @@ fn search<Node: NodeType>(
 					search_data,
 					-alpha - 1,
 					-alpha,
-					depth + check_extensions - 1,
+					depth + extentions - 1,
 					ply + 1,
 					!cut_node,
 				);
@@ -436,7 +674,7 @@ fn search<Node: NodeType>(
 					search_data,
 					-beta,
 					-alpha,
-					depth - 1 + check_extensions,
+					depth - 1 + extentions,
 					ply + 1,
 					false,
 				);
@@ -444,6 +682,11 @@ fn search<Node: NodeType>(
 		}
 
 		search_data.undo_move(mv);
+
+		if Node::ROOT {
+			search_data.root_nodes[root_index(mv)] +=
+				search_data.thread_nodes() - root_nodes_before;
+		}
 
 		// Basically checking if the search ended
 		if score.abs() >= Score::NONE {
@@ -485,9 +728,33 @@ fn search<Node: NodeType>(
 						// Must match score_quiet()'s convention exactly, or update()/get() write
 						// and read different table slots for the same real position.
 
+						for back in [1, 2] {
+							let prev = search_data.stack[ply - back];
+							search_data.continuation_history.update(
+								prev.moved_piece,
+								prev.moved_to,
+								moved_piece,
+								mv.to(),
+								bonus,
+							);
+						}
+
 						search_data.quiet_history.update(threats, stm, mv, bonus);
-						for &prev in &quiet_moves_tried[..quiet_moves_tried_len] {
-							search_data.quiet_history.update(threats, stm, prev, -bonus);
+						for &quiet in &quiet_moves_tried[..quiet_moves_tried_len] {
+							search_data
+								.quiet_history
+								.update(threats, stm, quiet, -bonus);
+
+							for back in [1, 2] {
+								let prev = search_data.stack[ply - back];
+								search_data.continuation_history.update(
+									prev.moved_piece,
+									prev.moved_to,
+									search_data.board.get_piece_on_square(quiet.from()),
+									quiet.to(),
+									-bonus,
+								);
+							}
 						}
 
 						// Killers
@@ -539,47 +806,58 @@ fn search<Node: NodeType>(
 	// pruning above needs a searched move first (best_score > -MATE_IN_MAX).
 	// (Not `moves_searched == 0`: a cutoff on the first move breaks before it's counted)
 	if best_score == -Score::INF {
+		if excluded != Move::NONE {
+			return alpha;
+		}
+
 		if in_check {
 			return Score::mated_in(ply);
 		}
 		return 0;
 	}
 
-	// =============================================================================================
-	// TT Store
-	let bound = if best_score >= beta {
-		Bound::Lower
-	} else if best_score <= alpha_orig {
-		Bound::Upper
-	} else {
-		Bound::Exact
-	};
-	// On a fail low every move was an upper bound, so best_move is just the least-bad guess.
-	// Store NONE instead; store() then keeps whatever move was already in the entry.
-	let tt_move = if bound == Bound::Upper {
-		Move::NONE
-	} else {
-		best_move
-	};
-	search_data
-		.shared_data
-		.tt
-		.store(hash, tt_move, depth, best_score, bound, ply);
+	// Syzygy: a PV node keeps the tables' bound (see the probe)
+	if Node::PV {
+		best_score = best_score.clamp(tb_min, tb_max);
+	}
 
-	// =============================================================================================
-	// Update Pawn Correction History
-	// Use tt_move, not best_move: on a fail low best_move is only the least-bad move (often a
-	// capture), which would skip most of the negative updates. tt_move is NONE there.
-	if !in_check
-		&& (tt_move == Move::NONE || tt_move.is_quiet())
-		&& !(bound == Bound::Lower && best_score <= static_eval)
-		&& !(bound == Bound::Upper && best_score >= static_eval)
-	{
-		let bonus = (CORRHIST_BONUS_MULT * depth * (best_score - static_eval) / CORRHIST_BONUS_DIV)
-			.clamp(CORRHIST_BONUS_MIN, CORRHIST_BONUS_MAX);
+	// MultiPV lines after the first are searches with root moves left out: keep them out of the TT and histories
+	if excluded == Move::NONE && !(Node::ROOT && !search_data.root_excluded.is_empty()) {
+		// =============================================================================================
+		// TT Store
+		let bound = if best_score >= beta {
+			Bound::Lower
+		} else if best_score <= alpha_orig {
+			Bound::Upper
+		} else {
+			Bound::Exact
+		};
+		// On a fail low every move was an upper bound, so best_move is just the least-bad guess.
+		// Store NONE instead; store() then keeps whatever move was already in the entry.
+		let tt_move = if bound == Bound::Upper {
+			Move::NONE
+		} else {
+			best_move
+		};
 		search_data
-			.pawn_correction_history
-			.update(stm, search_data.board.pawn_key(), bonus);
+			.shared_data
+			.tt
+			.store(hash, tt_move, depth, best_score, bound, ply, tt_pv);
+
+		// =============================================================================================
+		// Update Correction History (pawn + non-pawn)
+		// Use tt_move, not best_move: on a fail low best_move is only the least-bad move (often a
+		// capture), which would skip most of the negative updates. tt_move is NONE there.
+		if !in_check
+			&& (tt_move == Move::NONE || tt_move.is_quiet())
+			&& !(bound == Bound::Lower && best_score <= static_eval)
+			&& !(bound == Bound::Upper && best_score >= static_eval)
+		{
+			let bonus = (params::CORRHIST_BONUS_MULT * depth * (best_score - static_eval)
+				/ params::CORRHIST_BONUS_DIV)
+				.clamp(params::CORRHIST_BONUS_MIN, params::CORRHIST_BONUS_MAX);
+			search_data.update_correction(bonus);
+		}
 	}
 
 	best_score
@@ -587,7 +865,7 @@ fn search<Node: NodeType>(
 
 /// like basically everything else, this needs tuning
 fn history_bonus(depth: i32) -> i32 {
-	(depth * depth * HISTORY_BONUS_MULT).min(HISTORY_BONUS_MAX)
+	(depth * depth * params::HISTORY_BONUS_MULT).min(params::HISTORY_BONUS_MAX)
 }
 
 /// `t` is in 1024ths: 0 gives `a`, 1024 gives `b`

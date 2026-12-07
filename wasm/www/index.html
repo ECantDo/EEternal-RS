@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>EEternalRS WASM</title>
+	<style>
+		:root {
+			--bg: #09090b; --panel: #18181b; --line: #27272a; --text: #e4e4e7; --muted: #a1a1aa;
+			--accent: #8b5cf6; --accent-soft: #8b5cf633; --bad: #f87171; --good: #4ade80;
+		}
+		* { box-sizing: border-box; }
+		body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 ui-monospace, "JetBrains Mono", monospace; }
+		main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 48px; display: grid; gap: 16px; }
+		h1 { margin: 0; font-size: 22px; }
+		h1 span { color: var(--accent); }
+		.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: grid; gap: 12px; }
+		.panel h2 { margin: 0; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+		.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+		.chip { padding: 2px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--text); }
+		.chip.bad { background: #f8717133; } .chip.good { background: #4ade8033; }
+		button, select, input { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
+		button { cursor: pointer; } button:hover:not(:disabled) { border-color: var(--accent); }
+		button.primary { background: var(--accent); border-color: var(--accent); color: white; }
+		button:disabled { opacity: .5; cursor: default; }
+		input.grow { flex: 1; min-width: 200px; }
+		#log { height: 360px; overflow: auto; margin: 0; padding: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; word-break: break-all; font-size: 12px; }
+		#log .in { color: var(--accent); } #log .err { color: var(--bad); }
+		table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+		th, td { text-align: right; padding: 4px 10px; border-bottom: 1px solid var(--line); }
+		th:first-child, td:first-child { text-align: left; }
+		th { color: var(--muted); font-weight: normal; }
+		.scroll { overflow-x: auto; }
+		.muted { color: var(--muted); }
+	</style>
+</head>
+<body>
+<main>
+	<div class="row" style="justify-content: space-between">
+		<h1>EEternalRS <span>WASM</span></h1>
+		<div class="row" id="status"><span class="chip">starting…</span></div>
+	</div>
+
+	<section class="panel">
+		<h2>Search</h2>
+		<div class="row">
+			<label>Threads <select id="threads"></select></label>
+			<label>Hash <select id="hash"><option>16</option><option selected>64</option><option>128</option><option>256</option><option>512</option></select> MB</label>
+			<label>Net <select id="net"><option>big</option><option>small</option></select></label>
+		</div>
+		<div class="row">
+			<input id="fen" class="grow" value="startpos" spellcheck="false" aria-label="Position: startpos or a FEN">
+			<label><input id="movetime" type="number" value="5000" min="100" step="100" style="width: 90px"> ms</label>
+			<button id="go" class="primary">Go</button>
+			<button id="infinite">Analyse</button>
+			<button id="stop">Stop</button>
+		</div>
+		<div class="row muted" id="summary">&nbsp;</div>
+	</section>
+
+	<section class="panel">
+		<h2>Thread scaling</h2>
+		<div class="row">
+			<span class="muted">Searches the position above for the movetime above on 1, 2, 4… threads.</span>
+			<button id="scale">Run</button>
+			<button id="bench">Bench (1 thread)</button>
+		</div>
+		<div class="scroll"><table id="scaling" hidden>
+			<thead><tr><th>Threads</th><th>Depth</th><th>Nodes</th><th>NPS</th><th>Speedup</th><th>Best move</th></tr></thead>
+			<tbody></tbody>
+		</table></div>
+	</section>
+
+	<section class="panel">
+		<h2>UCI</h2>
+		<form class="row" id="console">
+			<input id="command" class="grow" placeholder="uci, d, eval, go depth 12 …" spellcheck="false" autocomplete="off" aria-label="UCI command">
+			<button>Send</button>
+			<button type="button" id="clear">Clear</button>
+		</form>
+		<pre id="log"></pre>
+	</section>
+</main>
+
+<script type="module">
+	import { Engine } from "./engine.js";
+
+	const $ = (id) => document.getElementById(id);
+	const log = $("log");
+	let engine;
+	let lastInfo = null;
+	let busy = false;
+
+	function print(text, cls) {
+		const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+		const line = document.createElement("div");
+		line.textContent = text;
+		if (cls) line.className = cls;
+		log.append(line);
+		while (log.childElementCount > 2000) log.firstChild.remove();
+		if (atBottom) log.scrollTop = log.scrollHeight;
+	}
+
+	function parseInfo(line) {
+		const t = line.split(" ");
+		const get = (k) => { const i = t.indexOf(k); return i < 0 ? undefined : t[i + 1]; };
+		if (t[0] !== "info" || get("depth") === undefined || get("nodes") === undefined) return null;
+		const score = t.includes("mate") ? `#${get("mate")}` : (get("cp") / 100).toFixed(2);
+		const pv = t.indexOf("pv") >= 0 ? t.slice(t.indexOf("pv") + 1) : [];
+		return { depth: +get("depth"), nodes: +get("nodes"), nps: +get("nps"), time: +get("time"), score, pv };
+	}
+
+	function onLine(line, isError) {
+		print(line, isError ? "err" : "");
+		const info = parseInfo(line);
+		if (info) {
+			lastInfo = info;
+			$("summary").textContent = `depth ${info.depth}  score ${info.score}  nodes ${info.nodes.toLocaleString()}  nps ${info.nps.toLocaleString()}  pv ${info.pv.slice(0, 8).join(" ")}`;
+		}
+	}
+
+	function send(cmd) {
+		print(`> ${cmd}`, "in");
+		engine.send(cmd);
+	}
+
+	async function ask(cmd, prefix) {
+		print(`> ${cmd}`, "in");
+		return engine.ask(cmd, (l) => l.startsWith(prefix));
+	}
+
+	async function configure(threads) {
+		await ask(`setoption name Threads value ${threads ?? $("threads").value}`, "info string");
+		await ask(`setoption name Hash value ${$("hash").value}`, "info string");
+		await ask(`setoption name Net value ${$("net").value}`, "info string");
+		await ask("isready", "readyok");
+	}
+
+	function position() {
+		const fen = $("fen").value.trim();
+		return fen === "startpos" || fen === "" ? "position startpos" : `position fen ${fen}`;
+	}
+
+	async function search(goArgs) {
+		setBusy(true);
+		try {
+			await configure();
+			send(position());
+			lastInfo = null;
+			await ask(`go ${goArgs}`, "bestmove");
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	async function scaling() {
+		setBusy(true);
+		const body = $("scaling").querySelector("tbody");
+		body.replaceChildren();
+		$("scaling").hidden = false;
+		let base = null;
+		try {
+			for (let t = 1; t <= engine.maxThreads; t = t * 2 > engine.maxThreads && t < engine.maxThreads ? engine.maxThreads : t * 2) {
+				await configure(t);
+				send("ucinewgame");
+				send(position());
+				lastInfo = null;
+				const best = await ask(`go movetime ${$("movetime").value}`, "bestmove");
+				const info = lastInfo ?? { depth: 0, nodes: 0, nps: 0 };
+				base ??= info.nps || 1;
+				const row = document.createElement("tr");
+				for (const v of [t, info.depth, info.nodes.toLocaleString(), info.nps.toLocaleString(), `${(info.nps / base).toFixed(2)}×`, best.split(" ")[1]]) {
+					const td = document.createElement("td");
+					td.textContent = v;
+					row.append(td);
+				}
+				body.append(row);
+			}
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	function setBusy(value) {
+		busy = value;
+		for (const id of ["go", "infinite", "scale", "bench", "threads", "hash", "net"]) $(id).disabled = value;
+	}
+
+	$("go").onclick = () => search(`movetime ${$("movetime").value}`);
+	$("infinite").onclick = () => search("infinite");
+	$("stop").onclick = () => send("stop");
+	$("scale").onclick = scaling;
+	$("bench").onclick = async () => {
+		setBusy(true);
+		try {
+			await ask("bench", "     ");
+		} finally {
+			setBusy(false);
+		}
+	};
+	$("clear").onclick = () => log.replaceChildren();
+	$("console").onsubmit = (e) => {
+		e.preventDefault();
+		const cmd = $("command").value.trim();
+		if (cmd) send(cmd);
+		$("command").value = "";
+	};
+
+	function chip(text, cls = "") {
+		const el = document.createElement("span");
+		el.className = `chip ${cls}`;
+		el.textContent = text;
+		return el;
+	}
+
+	try {
+		setBusy(true);
+		engine = await Engine.start({ onLine });
+		for (let t = 1; t <= engine.maxThreads; t++) $("threads").add(new Option(t, t, false, t === engine.maxThreads));
+		$("status").replaceChildren(chip("cross-origin isolated", "good"), chip(`${engine.maxThreads} search workers`));
+		await ask("uci", "uciok");
+		setBusy(false);
+	} catch (e) {
+		$("status").replaceChildren(chip(e.message, "bad"));
+		print(String(e), "err");
+	}
+</script>
+</body>
+</html>

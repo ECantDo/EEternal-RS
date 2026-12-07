@@ -1,10 +1,11 @@
-use crate::types::{castling::Castling, piece::Piece, square::Square, zobrist::ZOBRIST};
 use crate::types::piece::PieceType;
+use crate::types::{castling::Castling, piece::Piece, square::Square, zobrist::ZOBRIST};
 
 #[derive(Clone, Copy, Default)]
 pub struct HashKeys {
 	pub zob: u64,
 	pub pawn: u64,
+	pub non_pawn: [u64; 2],
 }
 
 impl HashKeys {
@@ -15,9 +16,11 @@ impl HashKeys {
 	pub fn toggle(&mut self, piece: Piece, sq: Square) {
 		let pk = ZOBRIST.pieces[piece][sq];
 		self.zob ^= pk;
-		
+
 		if piece.piece_type() == PieceType::Pawn {
 			self.pawn ^= pk;
+		} else {
+			self.non_pawn[piece.color()] ^= pk;
 		}
 	}
 

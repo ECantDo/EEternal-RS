@@ -1,0 +1,23 @@
+[build]
+target = "wasm32-unknown-unknown"
+
+# Wins over the parent's `[build] rustflags` (target-cpu=native)
+[target.wasm32-unknown-unknown]
+rustflags = [
+	"-C", "target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128",
+	# 1 GiB of shared memory at most (browsers reserve the max up front); 8 MiB stack for the UCI worker,
+	# which runs `bench` itself. Search workers get theirs from engine.js (`thread_stack_size`).
+	"-C", "link-arg=--max-memory=1073741824",
+	"-C", "link-arg=-zstack-size=8388608",
+	# Shared memory that every worker imports, plus the TLS hooks wasm-bindgen sets up each thread with
+	"-C", "link-arg=--shared-memory",
+	"-C", "link-arg=--import-memory",
+	"-C", "link-arg=--export=__wasm_init_tls",
+	"-C", "link-arg=--export=__tls_size",
+	"-C", "link-arg=--export=__tls_align",
+	"-C", "link-arg=--export=__tls_base",
+]
+
+
+[unstable]
+build-std = ["panic_abort", "std"]

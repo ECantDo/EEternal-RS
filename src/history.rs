@@ -124,13 +124,16 @@ pub fn noisy_key(board: &Board, mv: Move, stm: Color) -> (PieceType, Square) {
 }
 
 // =================================================================================================
-// Correction History
+// Pawn Correction History
 // =================================================================================================
 pub struct CorrectionHistory {
 	entries: Box<[[i16; Self::SIZE]; 2]>, // [stm][pawn_key & mask]
 }
 
 impl CorrectionHistory {
+	// SIZE = entries per side to move (2^16)
+	// bytes = 2 (stm) * SIZE * 2 (i16) = 256 KiB per table
+	// So 512 KiB for the pawn and non-pawn tables
 	const SIZE: usize = 1 << 16;
 	const MASK: usize = Self::SIZE - 1;
 	const MAX_HISTORY: i32 = crate::params::CORRHIST_MAX;
@@ -153,6 +156,54 @@ impl CorrectionHistory {
 }
 
 impl Default for CorrectionHistory {
+	fn default() -> Self {
+		Self {
+			entries: zeroed_box(),
+		}
+	}
+}
+
+// =================================================================================================
+// Correction History
+// =================================================================================================
+
+// history.rs: PieceToHistory<T> = [[T; 64]; Piece::NUM + 1]  (already exists, row 12 = Piece::None)
+pub struct ContinuationHistory {
+	// [prev piece][prev to][piece][to]
+	entries: Box<[[PieceToHistory<i16>; 64]; Piece::NUM + 1]>,
+}
+
+impl ContinuationHistory {
+	const MAX_HISTORY: i32 = crate::params::CONTHIST_MAX;
+
+	pub fn get(
+		&self,
+		previous_piece: Piece,
+		previous_to: Square,
+		current_piece: Piece,
+		current_to: Square,
+	) -> i16 {
+		self.entries[previous_piece][previous_to][current_piece][current_to]
+	}
+
+	pub fn update(
+		&mut self,
+		previous_piece: Piece,
+		previous_to: Square,
+		current_piece: Piece,
+		current_to: Square,
+		bonus: i32,
+	) {
+		let entry = &mut self.entries[previous_piece][previous_to][current_piece][current_to];
+		apply_bonus::<{ Self::MAX_HISTORY }>(entry, bonus);
+	}
+
+	pub fn clear(&mut self) {
+		zero_in_place(&mut self.entries);
+	}
+}
+
+impl Default for ContinuationHistory {
 	fn default() -> Self {
 		Self {
 			entries: zeroed_box(),

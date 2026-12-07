@@ -1,6 +1,6 @@
 [package]
 name = "eeternal_rs"
-version = "0.3.1"
+version = "0.3.8"
 edition = "2024"
 authors = ["ECanDo"]
 build = "build/build.rs"
@@ -8,8 +8,14 @@ build = "build/build.rs"
 [dependencies]
 viriformat = { version = "3.0.0", optional = true }
 
+[build-dependencies]
+# compiles Fathom (deps/fathom) for the Syzygy tablebases
+cc = "1.2"
+
 [features]
-default = ["embed-nnue", "avx2"]
+default = ["embed-nnue", "avx2", "prefetch", "syzygy"]
+# Syzygy tablebase probing through Fathom (C, compiled by build.rs; skipped on wasm)
+syzygy = []
 embed-nnue = []
 avx2 = []
 nightly = []
@@ -19,6 +25,10 @@ razoring = []
 data_gen = ["dep:viriformat"]
 # datagen defaults to big (1024) vs small (512) net games instead of self-play (the datagen client passes no mode)
 datagen_adversarial = ["data_gen"]
+# datagen games start from Double Fischer Random positions (each side its own Chess960 back rank) instead of startpos
+datagen_dfrc = ["data_gen"]
+# datagen defaults to hindsight branching at a 25% branch share (`branch` mode; the client passes no mode)
+datagen_branch = ["data_gen"]
 
 [profile.release]
 opt-level = 3

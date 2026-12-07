@@ -4,11 +4,13 @@ pub mod board;
 pub mod history;
 pub mod nnue;
 pub mod params;
+pub mod platform;
 pub mod rays;
 pub mod search;
 #[cfg(feature = "data_gen")]
 pub mod self_play;
 pub mod settings;
+pub mod tablebase;
 pub mod threads;
 pub mod time_manager;
 pub mod types;
@@ -19,12 +21,12 @@ pub fn initialize() {
 	attacking::initialize_lookups();
 	#[cfg(feature = "embed-nnue")]
 	if nnue::try_init_embedded() {
-		println!(
+		crate::outln!(
 			"Loaded embedded NNUE networks, using the {} one",
 			nnue::active_net().name()
 		);
 	} else {
-		println!("No NNUE network found, using classical evaluation");
+		crate::outln!("No NNUE network found, using classical evaluation");
 	}
 
 	// Init search stuff

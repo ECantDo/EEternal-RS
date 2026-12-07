@@ -32,15 +32,14 @@
 // `forward::output`.
 
 use std::alloc::{Layout, alloc_zeroed, handle_alloc_error};
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
 
 use crate::{
 	board::Board,
 	types::{
 		MAX_PLY, UP_DIR,
 		bitboard::Bitboard,
-		castling::castling_rook_squares,
 		color::Color,
 		moves::Move,
 		piece::{Piece, PieceType},
@@ -118,9 +117,9 @@ impl NetSize {
 	}
 }
 
-/// The big net with AVX2, the small one on the scalar path (`target_feature` is a compile-time flag: the release
+/// The big net with SIMD (AVX2, or wasm's simd128), the small one on the scalar path (`target_feature` is a compile-time flag: the release
 /// builds for x86-64-v2 have no AVX2, `target-cpu=native` builds on an AVX2 machine do)
-pub const DEFAULT_NET: NetSize = if cfg!(target_feature = "avx2") {
+pub const DEFAULT_NET: NetSize = if cfg!(any(target_feature = "avx2", target_feature = "simd128")) {
 	NetSize::Big
 } else {
 	NetSize::Small
@@ -211,29 +210,22 @@ impl<const H: usize> NNUEParams<H> {
 /// Place the trained networks at these paths (relative to this file); the
 /// `embed-nnue` feature (on by default) bakes them into the binary.
 /// EEternalRS_Datagen/net_check.sh finds them by the `-<hidden>x2` in the name.
+///
+/// Multilayer nets are rearranged at load, so each process copies them to the heap (unlike master's single-layer
+/// nets, which are used straight from the binary).
 #[cfg(feature = "embed-nnue")]
 const BIG_BYTES: &[u8] = include_bytes!("nnue/768x4hm-1024x2-16-32-1-s8.bin");
 #[cfg(feature = "embed-nnue")]
 const SMALL_BYTES: &[u8] = include_bytes!("nnue/768x4hm-512x2-16-32-1-s8.bin");
 
-#[cfg(feature = "embed-nnue")]
-const _: () = assert!(
-	BIG_BYTES.len() == size_of::<NNUEParams<BIG_HIDDEN>>(),
-	"big net file is the wrong size"
-);
-#[cfg(feature = "embed-nnue")]
-const _: () = assert!(
-	SMALL_BYTES.len() == size_of::<NNUEParams<SMALL_HIDDEN>>(),
-	"small net file is the wrong size"
-);
-
-static BIG_PARAMS: RwLock<Option<Arc<NNUEParams<BIG_HIDDEN>>>> = RwLock::new(None);
-static SMALL_PARAMS: RwLock<Option<Arc<NNUEParams<SMALL_HIDDEN>>>> = RwLock::new(None);
+static BIG_PARAMS: RwLock<Option<&'static NNUEParams<BIG_HIDDEN>>> = RwLock::new(None);
+static SMALL_PARAMS: RwLock<Option<&'static NNUEParams<SMALL_HIDDEN>>> = RwLock::new(None);
 
 /// Copies a raw network file straight into a fresh heap `NNUEParams` (the big
-/// one is 6 MB, too big to build on the stack first). Little-endian, same as
-/// the old C++ `loadFromPtr`/`memcpy`.
-fn params_from_bytes<const H: usize>(bytes: &[u8]) -> Result<Arc<NNUEParams<H>>, String> {
+/// one is 6 MB, too big to build on the stack first). Never freed: a net loaded
+/// with `EvalFile` lives as long as the process, like the embedded ones.
+/// Little-endian, same as the old C++ `loadFromPtr`/`memcpy`.
+fn params_from_bytes<const H: usize>(bytes: &[u8]) -> Result<&'static NNUEParams<H>, String> {
 	let expected_len = size_of::<NNUEParams<H>>();
 	if bytes.len() != expected_len {
 		return Err(format!(
@@ -255,7 +247,7 @@ fn params_from_bytes<const H: usize>(bytes: &[u8]) -> Result<Arc<NNUEParams<H>>,
 		Box::from_raw(ptr)
 	};
 	params.arrange_hidden_weights();
-	Ok(Arc::from(params))
+	Ok(Box::leak(params))
 }
 
 /// Whether the net searches will use is loaded. Individual `NNUE` instances
@@ -274,8 +266,9 @@ pub fn is_loaded() -> bool {
 pub fn try_init_embedded() -> bool {
 	#[cfg(feature = "embed-nnue")]
 	{
-		*BIG_PARAMS.write().unwrap() = Some(params_from_bytes(BIG_BYTES).unwrap());
-		*SMALL_PARAMS.write().unwrap() = Some(params_from_bytes(SMALL_BYTES).unwrap());
+		// Multilayer nets are rearranged at load (`arrange_hidden_weights`), so they're copied, not used in place
+		load_unless_same(&BIG_PARAMS, &BIG_LOADED, BIG_BYTES).expect("embedded big net");
+		load_unless_same(&SMALL_PARAMS, &SMALL_LOADED, SMALL_BYTES).expect("embedded small net");
 		true
 	}
 	#[cfg(not(feature = "embed-nnue"))]
@@ -287,14 +280,42 @@ pub fn try_init_embedded() -> bool {
 /// Mirrors `initNNUE(filename)` - loads a network from disk at runtime, e.g.
 /// via `setoption name EvalFile value <path>`. The file's size says whether
 /// it's a big or a small net; it replaces that one, and searches switch to it.
+/// Loads `bytes` into `slot`, unless the net there already has exactly these weights. Loaded nets are never freed,
+/// and testers resend every option before each game (fastchess does): without this check each game kept another
+/// copy of the same net, ~3 MB a game per engine (0505, 2026-12-06: 40 engines at ~700 MB each ran the box out
+/// of memory).
+fn load_unless_same<const H: usize>(
+	slot: &RwLock<Option<&'static NNUEParams<H>>>,
+	loaded: &RwLock<u64>,
+	bytes: &[u8],
+) -> Result<(), String> {
+	// The params in memory are rearranged (`arrange_hidden_weights`), so compare the file bytes' hash instead
+	let hash = {
+		use std::hash::{Hash, Hasher};
+		let mut h = std::collections::hash_map::DefaultHasher::new();
+		bytes.hash(&mut h);
+		h.finish()
+	};
+	if slot.read().unwrap().is_some() && *loaded.read().unwrap() == hash {
+		return Ok(());
+	}
+	*slot.write().unwrap() = Some(params_from_bytes(bytes)?);
+	*loaded.write().unwrap() = hash;
+	Ok(())
+}
+
+/// Hash of the file bytes each slot's net was loaded from (see `load_unless_same`)
+static BIG_LOADED: RwLock<u64> = RwLock::new(0);
+static SMALL_LOADED: RwLock<u64> = RwLock::new(0);
+
 pub fn init_from_file(path: &str) -> Result<NetSize, String> {
 	let bytes =
 		std::fs::read(path).map_err(|e| format!("Failed to open NNUE file '{path}': {e}"))?;
 	let net = if bytes.len() == size_of::<NNUEParams<BIG_HIDDEN>>() {
-		*BIG_PARAMS.write().unwrap() = Some(params_from_bytes(&bytes)?);
+		load_unless_same(&BIG_PARAMS, &BIG_LOADED, &bytes)?;
 		NetSize::Big
 	} else if bytes.len() == size_of::<NNUEParams<SMALL_HIDDEN>>() {
-		*SMALL_PARAMS.write().unwrap() = Some(params_from_bytes(&bytes)?);
+		load_unless_same(&SMALL_PARAMS, &SMALL_LOADED, &bytes)?;
 		NetSize::Small
 	} else {
 		return Err(format!(
@@ -490,11 +511,12 @@ fn king_slots(board: &Board) -> [KingSlot; 2] {
 	]
 }
 
-/// Feature add/remove and the output dot-product, with an AVX2 backend
-/// selected at compile time and a portable scalar fallback otherwise. This is
-/// the same split Reckless uses (`mod forward { mod vectorized; mod scalar; }`),
-/// just without the neon/wasm branches - add those the same way if/when you
-/// need them, following the `avx2` module as a template.
+/// Feature add/remove and the output dot-product, with AVX2 and wasm simd128
+/// backends selected at compile time and a portable scalar fallback otherwise.
+/// This is the same split Reckless uses (`mod forward { mod vectorized; mod scalar; }`),
+/// just without a neon branch - add that the same way if/when you need it,
+/// following the `simd128` module (also 128-bit) as a template.
+
 ///
 /// AVX2 only activates if the crate is actually *compiled* with it enabled -
 /// `cfg(target_feature = "avx2")` reflects compile flags, not the host CPU.
@@ -559,9 +581,13 @@ mod forward {
 		// SAFETY: `cache` is read and written chunk by chunk, each chunk read before it's written; `out` is a
 		// separate `&mut` borrow, so it can't overlap `cache`
 		unsafe {
-			#[cfg(target_feature = "avx2")]
+			#[cfg(target_feature = "avx512bw")]
+			avx512::rows::<H>(cache, cache, out, params, add, sub);
+			#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
 			avx2::rows::<H>(cache, cache, out, params, add, sub);
-			#[cfg(not(target_feature = "avx2"))]
+			#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+			simd128::rows::<H>(cache, cache, out, params, add, sub);
+			#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
 			scalar::rows::<H>(cache, cache, out, params, add, sub);
 		}
 	}
@@ -577,9 +603,13 @@ mod forward {
 		let out = out.as_mut_ptr();
 		// SAFETY: `input` is a shared borrow and `out` an exclusive one, so they don't overlap
 		unsafe {
-			#[cfg(target_feature = "avx2")]
+			#[cfg(target_feature = "avx512bw")]
+			avx512::rows::<H>(input.as_ptr(), out, out, params, add, sub);
+			#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
 			avx2::rows::<H>(input.as_ptr(), out, out, params, add, sub);
-			#[cfg(not(target_feature = "avx2"))]
+			#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+			simd128::rows::<H>(input.as_ptr(), out, out, params, add, sub);
+			#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
 			scalar::rows::<H>(input.as_ptr(), out, out, params, add, sub);
 		}
 	}
@@ -598,11 +628,17 @@ mod forward {
 		let add = indices(add.0, add.1, slots);
 		let sub = indices(sub.0, sub.1, slots);
 
-		#[cfg(target_feature = "avx2")]
+		#[cfg(target_feature = "avx512bw")]
+		unsafe {
+			avx512::add_sub(out, input, params, add, sub);
+		}
+		#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
 		unsafe {
 			avx2::add_sub(out, input, params, add, sub);
 		}
-		#[cfg(not(target_feature = "avx2"))]
+		#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+		simd128::add_sub(out, input, params, add, sub);
+		#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
 		scalar::add_sub(out, input, params, add, sub);
 	}
 
@@ -620,11 +656,17 @@ mod forward {
 		let sub1 = indices(sub1.0, sub1.1, slots);
 		let sub2 = indices(sub2.0, sub2.1, slots);
 
-		#[cfg(target_feature = "avx2")]
+		#[cfg(target_feature = "avx512bw")]
+		unsafe {
+			avx512::add_sub2(out, input, params, add, sub1, sub2);
+		}
+		#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
 		unsafe {
 			avx2::add_sub2(out, input, params, add, sub1, sub2);
 		}
-		#[cfg(not(target_feature = "avx2"))]
+		#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+		simd128::add_sub2(out, input, params, add, sub1, sub2);
+		#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
 		scalar::add_sub2(out, input, params, add, sub1, sub2);
 	}
 
@@ -644,11 +686,17 @@ mod forward {
 		let sub1 = indices(sub1.0, sub1.1, slots);
 		let sub2 = indices(sub2.0, sub2.1, slots);
 
-		#[cfg(target_feature = "avx2")]
+		#[cfg(target_feature = "avx512bw")]
+		unsafe {
+			avx512::add2_sub2(out, input, params, add1, add2, sub1, sub2);
+		}
+		#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
 		unsafe {
 			avx2::add2_sub2(out, input, params, add1, add2, sub1, sub2);
 		}
-		#[cfg(not(target_feature = "avx2"))]
+		#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+		simd128::add2_sub2(out, input, params, add1, add2, sub1, sub2);
+		#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
 		scalar::add2_sub2(out, input, params, add1, add2, sub1, sub2);
 	}
 
@@ -715,7 +763,7 @@ mod forward {
 	}
 
 	// ---- scalar fallback: portable, relies on LLVM auto-vectorization ----
-	#[cfg(not(target_feature = "avx2"))]
+	#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
 	mod scalar {
 		use super::{Accumulator, NNUEParams};
 		use crate::nnue::{L1, QA};
@@ -843,12 +891,217 @@ mod forward {
 		}
 	}
 
+	// ---- wasm SIMD backend: the AVX2 one at half the width (8 lanes); `i32x4_dot_i16x8` is `madd` ----
+	#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+	mod simd128 {
+		use super::{Accumulator, NNUEParams};
+		use crate::nnue::{QA, QB, SCALE};
+		use crate::types::color::Color;
+		use std::arch::wasm32::*;
+
+		unsafe fn load(src: *const i16) -> v128 {
+			unsafe { v128_load(src as *const v128) }
+		}
+
+		unsafe fn store(dst: *mut i16, v: v128) {
+			unsafe { v128_store(dst as *mut v128, v) }
+		}
+
+		/// `out1 = out2 = input + sum(added rows) - sum(removed rows)`, 8 lanes at a time; `input` may be `out1`
+		pub unsafe fn rows<const H: usize>(
+			input: *const i16,
+			out1: *mut i16,
+			out2: *mut i16,
+			params: &NNUEParams<H>,
+			add: &[usize],
+			sub: &[usize],
+		) {
+			let w = &params.input_weights;
+			unsafe {
+				for i in (0..H).step_by(8) {
+					let mut v = load(input.add(i));
+					for &a in add {
+						v = i16x8_add(v, load(w[a].as_ptr().add(i)));
+					}
+					for &s in sub {
+						v = i16x8_sub(v, load(w[s].as_ptr().add(i)));
+					}
+					store(out1.add(i), v);
+					store(out2.add(i), v);
+				}
+			}
+		}
+
+		fn add_sub_half<const H: usize>(
+			out: &mut [i16; H],
+			input: &[i16; H],
+			w_add: &[i16; H],
+			w_sub: &[i16; H],
+		) {
+			for i in (0..H).step_by(8) {
+				unsafe {
+					let acc = load(input.as_ptr().add(i));
+					let add = load(w_add.as_ptr().add(i));
+					let sub = load(w_sub.as_ptr().add(i));
+					store(out.as_mut_ptr().add(i), i16x8_sub(i16x8_add(acc, add), sub));
+				}
+			}
+		}
+
+		fn add_sub2_half<const H: usize>(
+			out: &mut [i16; H],
+			input: &[i16; H],
+			w_add: &[i16; H],
+			w_sub1: &[i16; H],
+			w_sub2: &[i16; H],
+		) {
+			for i in (0..H).step_by(8) {
+				unsafe {
+					let acc = load(input.as_ptr().add(i));
+					let add = load(w_add.as_ptr().add(i));
+					let sub1 = load(w_sub1.as_ptr().add(i));
+					let sub2 = load(w_sub2.as_ptr().add(i));
+					let res = i16x8_sub(i16x8_add(acc, add), i16x8_add(sub1, sub2));
+					store(out.as_mut_ptr().add(i), res);
+				}
+			}
+		}
+
+		fn add2_sub2_half<const H: usize>(
+			out: &mut [i16; H],
+			input: &[i16; H],
+			w_add1: &[i16; H],
+			w_add2: &[i16; H],
+			w_sub1: &[i16; H],
+			w_sub2: &[i16; H],
+		) {
+			for i in (0..H).step_by(8) {
+				unsafe {
+					let acc = load(input.as_ptr().add(i));
+					let add1 = load(w_add1.as_ptr().add(i));
+					let add2 = load(w_add2.as_ptr().add(i));
+					let sub1 = load(w_sub1.as_ptr().add(i));
+					let sub2 = load(w_sub2.as_ptr().add(i));
+					let res =
+						i16x8_sub(i16x8_add(acc, i16x8_add(add1, add2)), i16x8_add(sub1, sub2));
+					store(out.as_mut_ptr().add(i), res);
+				}
+			}
+		}
+
+		// Fused wrappers: each feature is (white index, black index), see `forward::indices`
+		pub fn add_sub<const H: usize>(
+			out: &mut Accumulator<H>,
+			input: &Accumulator<H>,
+			params: &NNUEParams<H>,
+			add: (usize, usize),
+			sub: (usize, usize),
+		) {
+			let w = &params.input_weights;
+			add_sub_half(&mut out.white, &input.white, &w[add.0], &w[sub.0]);
+			add_sub_half(&mut out.black, &input.black, &w[add.1], &w[sub.1]);
+		}
+
+		pub fn add_sub2<const H: usize>(
+			out: &mut Accumulator<H>,
+			input: &Accumulator<H>,
+			params: &NNUEParams<H>,
+			add: (usize, usize),
+			sub1: (usize, usize),
+			sub2: (usize, usize),
+		) {
+			let w = &params.input_weights;
+			add_sub2_half(
+				&mut out.white,
+				&input.white,
+				&w[add.0],
+				&w[sub1.0],
+				&w[sub2.0],
+			);
+			add_sub2_half(
+				&mut out.black,
+				&input.black,
+				&w[add.1],
+				&w[sub1.1],
+				&w[sub2.1],
+			);
+		}
+
+		pub fn add2_sub2<const H: usize>(
+			out: &mut Accumulator<H>,
+			input: &Accumulator<H>,
+			params: &NNUEParams<H>,
+			add1: (usize, usize),
+			add2: (usize, usize),
+			sub1: (usize, usize),
+			sub2: (usize, usize),
+		) {
+			let w = &params.input_weights;
+			add2_sub2_half(
+				&mut out.white,
+				&input.white,
+				&w[add1.0],
+				&w[add2.0],
+				&w[sub1.0],
+				&w[sub2.0],
+			);
+			add2_sub2_half(
+				&mut out.black,
+				&input.black,
+				&w[add1.1],
+				&w[add2.1],
+				&w[sub1.1],
+				&w[sub2.1],
+			);
+		}
+
+		/// `sum(clamp(v)^2 * w)` as `dot(v, v * w)`, same as the AVX2 `screlu_dot` (see there for why `v * w` fits)
+		fn screlu_dot<const H: usize>(acc: &[i16; H], weights: &[i16; H]) -> v128 {
+			let zero = i16x8_splat(0);
+			let qa = i16x8_splat(QA as i16);
+			let mut sum = i32x4_splat(0);
+			for i in (0..H).step_by(8) {
+				let (v, w) = unsafe { (load(acc.as_ptr().add(i)), load(weights.as_ptr().add(i))) };
+				let v = i16x8_min(i16x8_max(v, zero), qa);
+				sum = i32x4_add(sum, i32x4_dot_i16x8(v, i16x8_mul(v, w)));
+			}
+			sum
+		}
+
+		pub fn output<const H: usize>(
+			acc: &Accumulator<H>,
+			stm: Color,
+			params: &NNUEParams<H>,
+			bucket: usize,
+		) -> i32 {
+			let (us, them) = match stm {
+				Color::White => (&acc.white, &acc.black),
+				Color::Black => (&acc.black, &acc.white),
+			};
+
+			let [w0, w1] = &params.output_weights[bucket];
+			let sum = i32x4_add(screlu_dot(us, w0), screlu_dot(them, w1));
+
+			let mut output = i32x4_extract_lane::<0>(sum)
+				+ i32x4_extract_lane::<1>(sum)
+				+ i32x4_extract_lane::<2>(sum)
+				+ i32x4_extract_lane::<3>(sum);
+
+			output /= QA;
+			output += params.output_bias[bucket] as i32;
+			output *= SCALE;
+			output /= QA * QB;
+
+			output
+		}
+	}
+
 	// ---- AVX2 backend: direct port of the original evaluateNNUE/addWeightsSIMD/
 	// subWeightsSIMD intrinsics. Uses unaligned loads/stores (loadu/storeu) so it
 	// doesn't depend on the accumulator/weight arrays having any particular
 	// alignment - a few cycles slower per load than aligned intrinsics on paper,
 	// but a non-issue on any CPU that actually has AVX2 (Sandy Bridge or newer).
-	#[cfg(target_feature = "avx2")]
+	#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
 	mod avx2 {
 		use super::{Accumulator, NNUEParams};
 		use crate::nnue::{BIG_HIDDEN, L1, QA};
@@ -1156,6 +1409,215 @@ mod forward {
 			sums
 		}
 	}
+
+	// ---- AVX-512: the AVX2 kernels above at twice the width, 32 i16 lanes per instruction ----
+	// Needs AVX-512BW for the 16-bit lane ops (F alone only has 32/64-bit ones); it replaces the AVX2 module on any
+	// build with it (target-cpu=x86-64-v4 / native, or the per-CPU contributor builds). Same integer math in the same
+	// order per lane, so the results are bit-identical to AVX2 and scalar: the bench node count doesn't change.
+	#[cfg(target_feature = "avx512bw")]
+	mod avx512 {
+		use super::{Accumulator, NNUEParams};
+		use crate::nnue::{QA, QB, SCALE};
+		use crate::types::color::Color;
+		use std::arch::x86_64::*;
+
+		const LANES: usize = 32;
+
+		#[inline(always)]
+		unsafe fn load(src: *const i16) -> __m512i {
+			unsafe { _mm512_loadu_si512(src as *const _) }
+		}
+
+		#[inline(always)]
+		unsafe fn store(dst: *mut i16, v: __m512i) {
+			unsafe { _mm512_storeu_si512(dst as *mut _, v) }
+		}
+
+		/// `out1 = out2 = input + sum(added rows) - sum(removed rows)`, 32 lanes at a time: each chunk is loaded once,
+		/// gets every row, and is stored once. `input` may be `out1` (in place: each chunk is read before it's written).
+		#[target_feature(enable = "avx512bw")]
+		pub unsafe fn rows<const H: usize>(
+			input: *const i16,
+			out1: *mut i16,
+			out2: *mut i16,
+			params: &NNUEParams<H>,
+			add: &[usize],
+			sub: &[usize],
+		) {
+			const { assert!(H % LANES == 0) };
+			let w = &params.input_weights;
+			unsafe {
+				for i in (0..H).step_by(LANES) {
+					let mut v = load(input.add(i));
+					for &a in add {
+						v = _mm512_add_epi16(v, load(w[a].as_ptr().add(i)));
+					}
+					for &s in sub {
+						v = _mm512_sub_epi16(v, load(w[s].as_ptr().add(i)));
+					}
+					store(out1.add(i), v);
+					store(out2.add(i), v);
+				}
+			}
+		}
+
+		#[target_feature(enable = "avx512bw")]
+		unsafe fn add_sub_half<const H: usize>(
+			out: &mut [i16; H],
+			input: &[i16; H],
+			w_add: &[i16; H],
+			w_sub: &[i16; H],
+		) {
+			const { assert!(H % LANES == 0) };
+			unsafe {
+				for i in (0..H).step_by(LANES) {
+					let acc = load(input.as_ptr().add(i));
+					let add = load(w_add.as_ptr().add(i));
+					let sub = load(w_sub.as_ptr().add(i));
+					let res = _mm512_sub_epi16(_mm512_add_epi16(acc, add), sub);
+					store(out.as_mut_ptr().add(i), res);
+				}
+			}
+		}
+
+		#[target_feature(enable = "avx512bw")]
+		unsafe fn add_sub2_half<const H: usize>(
+			out: &mut [i16; H],
+			input: &[i16; H],
+			w_add: &[i16; H],
+			w_sub1: &[i16; H],
+			w_sub2: &[i16; H],
+		) {
+			const { assert!(H % LANES == 0) };
+			unsafe {
+				for i in (0..H).step_by(LANES) {
+					let acc = load(input.as_ptr().add(i));
+					let add = load(w_add.as_ptr().add(i));
+					let sub1 = load(w_sub1.as_ptr().add(i));
+					let sub2 = load(w_sub2.as_ptr().add(i));
+					let res =
+						_mm512_sub_epi16(_mm512_add_epi16(acc, add), _mm512_add_epi16(sub1, sub2));
+					store(out.as_mut_ptr().add(i), res);
+				}
+			}
+		}
+
+		#[target_feature(enable = "avx512bw")]
+		unsafe fn add2_sub2_half<const H: usize>(
+			out: &mut [i16; H],
+			input: &[i16; H],
+			w_add1: &[i16; H],
+			w_add2: &[i16; H],
+			w_sub1: &[i16; H],
+			w_sub2: &[i16; H],
+		) {
+			const { assert!(H % LANES == 0) };
+			unsafe {
+				for i in (0..H).step_by(LANES) {
+					let acc = load(input.as_ptr().add(i));
+					let add1 = load(w_add1.as_ptr().add(i));
+					let add2 = load(w_add2.as_ptr().add(i));
+					let sub1 = load(w_sub1.as_ptr().add(i));
+					let sub2 = load(w_sub2.as_ptr().add(i));
+					let res = _mm512_sub_epi16(
+						_mm512_add_epi16(acc, _mm512_add_epi16(add1, add2)),
+						_mm512_add_epi16(sub1, sub2),
+					);
+					store(out.as_mut_ptr().add(i), res);
+				}
+			}
+		}
+
+		// Fused wrappers: each feature is (white index, black index), see `forward::indices`
+		pub unsafe fn add_sub<const H: usize>(
+			out: &mut Accumulator<H>,
+			input: &Accumulator<H>,
+			params: &NNUEParams<H>,
+			add: (usize, usize),
+			sub: (usize, usize),
+		) {
+			let w = &params.input_weights;
+			unsafe {
+				add_sub_half(&mut out.white, &input.white, &w[add.0], &w[sub.0]);
+				add_sub_half(&mut out.black, &input.black, &w[add.1], &w[sub.1]);
+			}
+		}
+
+		pub unsafe fn add_sub2<const H: usize>(
+			out: &mut Accumulator<H>,
+			input: &Accumulator<H>,
+			params: &NNUEParams<H>,
+			add: (usize, usize),
+			sub1: (usize, usize),
+			sub2: (usize, usize),
+		) {
+			let w = &params.input_weights;
+			unsafe {
+				add_sub2_half(&mut out.white, &input.white, &w[add.0], &w[sub1.0], &w[sub2.0]);
+				add_sub2_half(&mut out.black, &input.black, &w[add.1], &w[sub1.1], &w[sub2.1]);
+			}
+		}
+
+		pub unsafe fn add2_sub2<const H: usize>(
+			out: &mut Accumulator<H>,
+			input: &Accumulator<H>,
+			params: &NNUEParams<H>,
+			add1: (usize, usize),
+			add2: (usize, usize),
+			sub1: (usize, usize),
+			sub2: (usize, usize),
+		) {
+			let w = &params.input_weights;
+			unsafe {
+				add2_sub2_half(&mut out.white, &input.white, &w[add1.0], &w[add2.0], &w[sub1.0], &w[sub2.0]);
+				add2_sub2_half(&mut out.black, &input.black, &w[add1.1], &w[add2.1], &w[sub1.1], &w[sub2.1]);
+			}
+		}
+
+		/// One half's share of the SCReLU dot product, `madd(v, v * w)` as in the AVX2 version (`v * w` fits an i16).
+		#[target_feature(enable = "avx512bw")]
+		unsafe fn screlu_dot<const H: usize>(acc: &[i16; H], weights: &[i16; H]) -> __m512i {
+			const { assert!(H % LANES == 0) };
+			let zero = _mm512_setzero_si512();
+			let qa = _mm512_set1_epi16(QA as i16);
+			let mut sum = _mm512_setzero_si512();
+			unsafe {
+				for i in (0..H).step_by(LANES) {
+					let v = load(acc.as_ptr().add(i));
+					let w = load(weights.as_ptr().add(i));
+					let v = _mm512_min_epi16(_mm512_max_epi16(v, zero), qa);
+					let vw = _mm512_mullo_epi16(v, w);
+					sum = _mm512_add_epi32(sum, _mm512_madd_epi16(v, vw));
+				}
+			}
+			sum
+		}
+
+		#[target_feature(enable = "avx512bw")]
+		pub unsafe fn output<const H: usize>(
+			acc: &Accumulator<H>,
+			stm: Color,
+			params: &NNUEParams<H>,
+			bucket: usize,
+		) -> i32 {
+			let (us, them) = match stm {
+				Color::White => (&acc.white, &acc.black),
+				Color::Black => (&acc.black, &acc.white),
+			};
+
+			let [w0, w1] = &params.output_weights[bucket];
+			// 16 x i32 lanes -> scalar (wrapping adds, like the AVX2 reduction)
+			let mut output =
+				unsafe { _mm512_reduce_add_epi32(_mm512_add_epi32(screlu_dot(us, w0), screlu_dot(them, w1))) };
+
+			output /= QA;
+			output += params.output_bias[bucket] as i32;
+			output *= SCALE;
+			output /= QA * QB;
+
+			output
+		}
+	}
 }
 
 // =====================================================================================================================
@@ -1171,9 +1633,33 @@ struct MoveDelta {
 	mv: Move,
 	piece: Piece,
 	captured: Piece,
+	/// A castle's rook (from, to): in Chess960 where it starts comes from the board
+	rook: (Square, Square),
 }
 
 impl MoveDelta {
+	/// `mv` about to be played on `board` (the position before it)
+	fn new(mv: Move, board: &Board) -> Self {
+		let piece = board.get_piece_on_square(mv.from());
+		if mv.is_castling() {
+			let rook = board.castling_rook_squares(piece.color(), mv.flag());
+			// `to` can be the castling rook's square in Chess960: nothing's captured
+			Self {
+				mv,
+				piece,
+				captured: Piece::None,
+				rook,
+			}
+		} else {
+			Self {
+				mv,
+				piece,
+				captured: board.get_piece_on_square(mv.to()),
+				rook: (Square::None, Square::None),
+			}
+		}
+	}
+
 	/// A king moving across the d/e line (mirroring) or into another king
 	/// bucket changes every feature of its perspective.
 	fn needs_refresh(self) -> bool {
@@ -1188,7 +1674,7 @@ impl MoveDelta {
 		let (mv, piece) = (self.mv, self.piece);
 		let (from, to, stm) = (mv.from(), mv.to(), piece.color());
 		if mv.is_castling() {
-			let (rook_from, rook_to) = castling_rook_squares(stm, mv.flag());
+			let (rook_from, rook_to) = self.rook;
 			let rook = Piece::new(stm, PieceType::Rook);
 			(
 				[(piece, to), (rook, rook_to)],
@@ -1245,7 +1731,7 @@ struct FinnyTable<const H: usize> {
 	/// `[perspective * SLOTS + slot]`
 	entries: Box<[FinnyEntry<H>]>,
 	/// The weights the entries were built from; different weights (a new EvalFile) start the table over
-	params: Option<Arc<NNUEParams<H>>>,
+	params: Option<&'static NNUEParams<H>>,
 }
 
 impl<const H: usize> FinnyTable<H> {
@@ -1261,24 +1747,24 @@ impl<const H: usize> FinnyTable<H> {
 	}
 
 	/// Every entry back to "no pieces": just the biases. The first refresh in a slot then adds every piece.
-	fn clear(&mut self, params: &Arc<NNUEParams<H>>) {
+	fn clear(&mut self, params: &'static NNUEParams<H>) {
 		for e in self.entries.iter_mut() {
 			e.acc = params.input_biases;
 			e.pieces = [[Bitboard::default(); PieceType::NUM]; 2];
 		}
-		self.params = Some(params.clone());
+		self.params = Some(params);
 	}
 
 	/// `persp`'s accumulator half for `board`, with its king in `slot`, into `out`.
 	fn refresh(
 		&mut self,
-		params: &Arc<NNUEParams<H>>,
+		params: &'static NNUEParams<H>,
 		board: &Board,
 		persp: Color,
 		slot: KingSlot,
 		out: &mut [i16; H],
 	) {
-		if !self.params.as_ref().is_some_and(|p| Arc::ptr_eq(p, params)) {
+		if !self.params.is_some_and(|p| std::ptr::eq(p, params)) {
 			self.clear(params);
 		}
 		let e = &mut self.entries[persp as usize * SLOTS + slot_index(slot)];
@@ -1320,14 +1806,14 @@ struct StackEntry<const H: usize> {
 
 /// One net's parameters and accumulator stack
 struct Network<const H: usize> {
-	parameters: Option<Arc<NNUEParams<H>>>,
+	parameters: Option<&'static NNUEParams<H>>,
 	stack: Box<[StackEntry<H>]>,
 	index: usize,
 	finny: FinnyTable<H>,
 }
 
 impl<const H: usize> Network<H> {
-	fn new(parameters: Option<Arc<NNUEParams<H>>>) -> Self {
+	fn new(parameters: Option<&'static NNUEParams<H>>) -> Self {
 		Self {
 			parameters,
 			stack: vec![StackEntry::default(); MAX_PLY + 1].into_boxed_slice(),
@@ -1342,7 +1828,7 @@ impl<const H: usize> Network<H> {
 	}
 
 	fn full_refresh(&mut self, board: &Board) {
-		let Some(params) = self.parameters.clone() else {
+		let Some(params) = self.parameters else {
 			self.stack[self.index].accurate = true;
 			return;
 		};
@@ -1387,7 +1873,7 @@ impl<const H: usize> Network<H> {
 	}
 
 	fn evaluate(&mut self, board: &Board) -> i32 {
-		let Some(params) = self.parameters.clone() else {
+		let Some(params) = self.parameters else {
 			return 0;
 		};
 
@@ -1404,7 +1890,7 @@ impl<const H: usize> Network<H> {
 	/// last accurate ply, replaying can't work (that perspective's features all
 	/// changed), so this refreshes from `board` instead. The plies in between
 	/// stay inaccurate and get rebuilt the same way if search comes back to them.
-	fn ensure_accurate(&mut self, params: &Arc<NNUEParams<H>>, board: &Board) {
+	fn ensure_accurate(&mut self, params: &'static NNUEParams<H>, board: &Board) {
 		if self.stack[self.index].accurate {
 			return;
 		}
@@ -1447,7 +1933,7 @@ impl<const H: usize> Network<H> {
 	/// changes. The plies in between stay inaccurate and get rebuilt the same way if search comes back to them.
 	fn refresh_sides(
 		&mut self,
-		params: &Arc<NNUEParams<H>>,
+		params: &'static NNUEParams<H>,
 		board: &Board,
 		last_accurate: usize,
 		refresh: [bool; 2],
@@ -1520,7 +2006,7 @@ impl<const H: usize> Network<H> {
 		let stm = piece.color();
 
 		if mv.is_castling() {
-			let (rook_from, rook_to) = castling_rook_squares(stm, mv.flag());
+			let (rook_from, rook_to) = delta.rook;
 			let rook = Piece::new(stm, PieceType::Rook);
 
 			forward::add2_sub2(
@@ -1590,8 +2076,8 @@ impl NNUE {
 	/// different network to pick it up.
 	pub fn new() -> Self {
 		Self {
-			big: Network::new(BIG_PARAMS.read().unwrap().clone()),
-			small: Network::new(SMALL_PARAMS.read().unwrap().clone()),
+			big: Network::new(*BIG_PARAMS.read().unwrap()),
+			small: Network::new(*SMALL_PARAMS.read().unwrap()),
 			use_small: active_net() == NetSize::Small,
 			forced: None,
 		}
@@ -1626,8 +2112,8 @@ impl NNUE {
 	/// Re-fetches the globally loaded networks (e.g. after `setoption EvalFile`)
 	/// and rebuilds the accumulator for `board` from scratch.
 	pub fn reload(&mut self, board: &Board) {
-		self.big.parameters = BIG_PARAMS.read().unwrap().clone();
-		self.small.parameters = SMALL_PARAMS.read().unwrap().clone();
+		self.big.parameters = *BIG_PARAMS.read().unwrap();
+		self.small.parameters = *SMALL_PARAMS.read().unwrap();
 		self.reset(board);
 	}
 
@@ -1635,11 +2121,7 @@ impl NNUE {
 	/// its *pre-move* state, immediately before `board.make_move(mv)`. Does no
 	/// accumulator work - just stashes what's needed to replay it later.
 	pub fn push(&mut self, mv: Move, board: &Board) {
-		let delta = MoveDelta {
-			mv,
-			piece: board.get_piece_on_square(mv.from()),
-			captured: board.get_piece_on_square(mv.to()),
-		};
+		let delta = MoveDelta::new(mv, board);
 		if self.use_small {
 			self.small.push(delta);
 		} else {
@@ -1717,7 +2199,7 @@ mod tests {
 		let incremental = net.evaluate(board);
 		let acc = net.stack[net.index].accumulator;
 
-		let mut fresh = Network::new(net.parameters.clone());
+		let mut fresh = Network::new(net.parameters);
 		fresh.reset(board);
 		let refreshed = fresh.evaluate(board);
 		let fresh_acc = fresh.stack[0].accumulator;
@@ -1752,11 +2234,7 @@ mod tests {
 						net.pop();
 					} else if !moves.is_empty() {
 						let mv = moves.get(next(&mut seed) as usize % moves.len()).mv();
-						let delta = MoveDelta {
-							mv,
-							piece: board.get_piece_on_square(mv.from()),
-							captured: board.get_piece_on_square(mv.to()),
-						};
+						let delta = MoveDelta::new(mv, &board);
 						refreshes += delta.needs_refresh() as usize;
 						net.push(delta);
 						board.make_move(mv);
@@ -1777,13 +2255,13 @@ mod tests {
 	#[test]
 	fn incremental_matches_refresh_big() {
 		assert!(try_init_embedded());
-		incremental_matches_refresh(|| Network::new(BIG_PARAMS.read().unwrap().clone()));
+		incremental_matches_refresh(|| Network::new(*BIG_PARAMS.read().unwrap()));
 	}
 
 	#[test]
 	fn incremental_matches_refresh_small() {
 		assert!(try_init_embedded());
-		incremental_matches_refresh(|| Network::new(SMALL_PARAMS.read().unwrap().clone()));
+		incremental_matches_refresh(|| Network::new(*SMALL_PARAMS.read().unwrap()));
 	}
 
 	/// A pinned NNUE uses its own net whatever the global choice is (datagen's big-vs-small games)
@@ -1978,7 +2456,7 @@ mod tests {
 			for fen in FENS.iter().chain(&["8/8/4k3/8/8/3K4/8/8 w - - 0 1", "8/5k2/8/3q4/8/2K5/8/7R b - - 0 1"]) {
 				let board = Board::parse_fen_string(fen).unwrap();
 				net.reset(&board);
-				let params = net.parameters.clone().unwrap();
+				let params = net.parameters.unwrap();
 				let acc = net.stack[0].accumulator;
 				let stack = (board.occupancies().popcount() - 2) / 4;
 				for stm in [Color::White, Color::Black] {
@@ -1991,8 +2469,8 @@ mod tests {
 			}
 		}
 		assert!(try_init_embedded());
-		check(Network::new(BIG_PARAMS.read().unwrap().clone()));
-		check(Network::new(SMALL_PARAMS.read().unwrap().clone()));
+		check(Network::new(*BIG_PARAMS.read().unwrap()));
+		check(Network::new(*SMALL_PARAMS.read().unwrap()));
 	}
 
 	/// The load-time rearranging of the l1 and l2 weights: every weight, read straight from the file's

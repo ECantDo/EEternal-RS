@@ -41,7 +41,11 @@ impl<'a> OrderedMoves<'a> {
 			} else if mv == killers[1] {
 				KILLER_VALUE
 			} else {
-				score_quiet(search_data, mv, ply)
+				search_data.score_quiet_move(
+					mv,
+					search_data.board.get_piece_on_square(mv.from()),
+					ply,
+				)
 			};
 
 			if mv.is_capture() {
@@ -82,22 +86,7 @@ impl<'a> Iterator for OrderedMoves<'a> {
 	}
 }
 
-fn score_quiet(search_data: &SearchData, mv: Move, _ply: i32) -> i32 {
-	// Get their threats ... haven't made the move yet, so look to where they are attacking
-	let my_side = search_data.board.side_to_move();
-	let threats = search_data.board.attacks_by_color(!my_side);
-	// let occ = search_data.board.occupancies();
-
-	// Pawn, Knight, Bishop, Rook, Queen, King
-	// TODO: This
-	// let escape_attack_score: [i32; PieceType::NUM] = [0, 8000, 8000, 15000, 20000, 0];
-	// let pt: PieceType = search_data.board.get_piece_on_square(mv.from()).piece_type();
-	// score += escape[pt] * <is threatened?>
-
-	search_data.quiet_history.get(threats, my_side, mv)
-}
-
-fn score_noisy(search_data: &SearchData, mv: Move) -> i32 {
+pub fn score_noisy(search_data: &SearchData, mv: Move) -> i32 {
 	let my_side = search_data.board.side_to_move();
 	let threats = search_data.board.attacks_by_color(!my_side);
 
@@ -245,7 +234,14 @@ impl MovePicker {
 
 					for i in self.noisy_end..self.moves.len() {
 						let mv = self.moves.get(i).mv();
-						self.moves.set_score(i, score_quiet(search_data, mv, self.ply));
+						self.moves.set_score(
+							i,
+							search_data.score_quiet_move(
+								mv,
+								search_data.board.get_piece_on_square(mv.from()),
+								self.ply,
+							),
+						);
 					}
 				}
 				Stage::Quiet => {
@@ -390,8 +386,16 @@ mod tests {
 					let mut picker = MovePicker::new(tt, killers, 0);
 					let mut seen = Vec::new();
 					while let Some(mv) = picker.next(&search_data) {
-						assert!(legal.contains(&mv), "illegal {} from picker, {board}", mv.to_uci());
-						assert!(!seen.contains(&mv), "duplicate {} from picker, {board}", mv.to_uci());
+						assert!(
+							legal.contains(&mv),
+							"illegal {} from picker, {board}",
+							mv.to_uci()
+						);
+						assert!(
+							!seen.contains(&mv),
+							"duplicate {} from picker, {board}",
+							mv.to_uci()
+						);
 						seen.push(mv);
 					}
 					assert_eq!(seen.len(), legal.len(), "picker missed moves, {board}");

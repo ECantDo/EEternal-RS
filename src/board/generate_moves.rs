@@ -13,6 +13,7 @@ use crate::{
 		moves::{Move, MoveFlag},
 		piece::PieceType,
 		square::Square,
+		variant::{Chess960, Standard, Variant},
 	},
 };
 
@@ -156,12 +157,59 @@ impl super::Board {
 	}
 
 	pub(super) fn collect_castling(&self, ml: &mut MoveList) {
+		if self.is_chess960() {
+			self.collect_castling_for::<Chess960>(ml)
+		} else {
+			self.collect_castling_for::<Standard>(ml)
+		}
+	}
+
+	fn collect_castling_for<V: Variant>(&self, ml: &mut MoveList) {
 		let stm = self.side_to_move();
 		let occ = self.occupancies();
 		let enemy_threats = self.board_state.threats_by[!stm];
 
 		if self.checkers().not_empty() {
 			return; // can't castle out of check
+		}
+
+		if V::CHESS960 {
+			let king = self.king_square(stm);
+			for kind in CastlingDirections::DIRECTIONS[stm] {
+				if !self.board_state.castling.is_allowed(kind) {
+					continue;
+				}
+				let rook = self.castling_rook(kind);
+				let (king_to, rook_to) = (kind.king_square(), kind.rook_square());
+				// Everything the king and rook pass over or land on is empty, apart from the two of them
+				let others = occ ^ king.to_bitboard() ^ rook.to_bitboard();
+				let path = between(king, king_to)
+					| king_to.to_bitboard()
+					| between(rook, rook_to)
+					| rook_to.to_bitboard();
+				if (path & others).not_empty() {
+					continue;
+				}
+				// The king doesn't pass through or land on an attacked square...
+				if ((between(king, king_to) | king_to.to_bitboard()) & enemy_threats).not_empty() {
+					continue;
+				}
+				// ...including one our rook was shielding along the back rank (enemy rook a1, our rook b1, king
+				// to c1): the threats were worked out with the rook still there
+				let sliders = self.colored_pieces(!stm, PieceType::Rook)
+					| self.colored_pieces(!stm, PieceType::Queen);
+				if (get_rook_attacks(king_to, others | rook_to.to_bitboard()) & sliders).not_empty()
+				{
+					continue;
+				}
+				let flag = if kind.side() == 0 {
+					MoveFlag::CastleKingside
+				} else {
+					MoveFlag::CastleQueenside
+				};
+				ml.push(Move::new(king, king_to, flag));
+			}
+			return;
 		}
 
 		if stm == Color::White {

@@ -1,5 +1,13 @@
+mod search_stack;
+pub use search_stack::SearchStack;
+
+use crate::history::{ContinuationHistory, CorrectionHistory};
+use crate::params;
 use crate::settings::Settings;
+use crate::types::color::Color;
+use crate::types::piece::{Piece, PieceType};
 use crate::types::score::ScoreType;
+use crate::types::square::Square;
 use crate::{
 	board::Board,
 	history::{NoisyHistory, QuietHistory},
@@ -8,13 +16,10 @@ use crate::{
 	time_manager::TimeManager,
 	types::{MAX_PLY, moves::Move, score::Score, tt::TranspositionTable},
 };
-use std::ops::{Index, IndexMut};
 use std::sync::{
 	Arc, LazyLock,
 	atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-
 };
-use crate::history::CorrectionHistory;
 
 // =================================================================================================
 // Root Move
@@ -46,6 +51,12 @@ pub struct SharedData {
 	pub nodes: NodeCounter,
 	pub stop: AtomicBool,
 	pub tt: TranspositionTable,
+	/// UCI_ShowWDL: info lines also carry "wdl w d l"
+	pub show_wdl: AtomicBool,
+	/// MultiPV: how many best lines to search and report (1 = normal search)
+	pub multi_pv: AtomicUsize,
+	/// Syzygy probes that gave a result this search (all threads)
+	pub tb_hits: AtomicU64,
 }
 
 impl SharedData {
@@ -60,6 +71,9 @@ impl SharedData {
 			nodes: NodeCounter::new(threads),
 			stop: AtomicBool::new(false),
 			tt: TranspositionTable::new(Settings::DEFAULT_TT_SIZE_MB),
+			show_wdl: AtomicBool::new(false),
+			multi_pv: AtomicUsize::new(1),
+			tb_hits: AtomicU64::new(0),
 		}
 	}
 
@@ -79,7 +93,11 @@ pub struct SearchData {
 	pub completed_depth: usize,
 	/// The deepest ply this iteration reached, quiescence included (UCI `seldepth`)
 	pub sel_depth: usize,
+	// Pawn specific corrections
 	pub pawn_correction_history: CorrectionHistory,
+	// Non-pawns corrections
+	pub correction_history: CorrectionHistory,
+
 	pub killers: Killers,
 	pub nnue: NNUE,
 	pub noisy_history: NoisyHistory,
@@ -88,7 +106,19 @@ pub struct SearchData {
 	pub root_move: RootMove,
 	pub shared_data: Arc<SharedData>,
 	pub time_manager: TimeManager,
-	pub stack: SearchStack,
+	pub stack: SearchStack<SearchStackEntry>,
+	pub continuation_history: ContinuationHistory,
+	/// Nodes this thread spent under each root move this search (index `search::root_index`), for node TM
+	pub root_nodes: Box<[u64; 4096]>,
+	/// MultiPV: root moves already taken by earlier lines at this depth, skipped at the root (empty for line 1)
+	pub root_excluded: Vec<Move>,
+	/// MultiPV: the lines of the last completed depth, best first (empty when searching one line)
+	pub multipv_lines: Vec<RootMove>,
+	/// Syzygy: the root is in the tablebases and only these moves are searched, with the score the tables give each
+	/// (empty = not in the tables, every move searched)
+	pub root_tb: Vec<(Move, i32)>,
+	/// Syzygy: probe WDL in the search (off when the root was ranked by DTZ: every line is decided already)
+	pub tb_probe_in_search: bool,
 }
 
 impl SearchData {
@@ -106,6 +136,7 @@ impl SearchData {
 			completed_depth: 0,
 			sel_depth: 0,
 			pawn_correction_history: CorrectionHistory::default(),
+			correction_history: CorrectionHistory::default(),
 			killers: Killers::default(),
 			nnue,
 			noisy_history: NoisyHistory::default(),
@@ -115,6 +146,12 @@ impl SearchData {
 			shared_data: shared,
 			time_manager: TimeManager::new(Limits::Infinite, 0, 0),
 			stack: SearchStack::default(),
+			continuation_history: ContinuationHistory::default(),
+			root_nodes: Box::new([0; 4096]),
+			root_excluded: Vec::new(),
+			multipv_lines: Vec::new(),
+			root_tb: Vec::new(),
+			tb_probe_in_search: true,
 		}
 	}
 
@@ -126,6 +163,7 @@ impl SearchData {
 		self.completed_depth = 0;
 		self.sel_depth = 0;
 		self.pawn_correction_history.clear();
+		self.correction_history.clear();
 		self.killers = Killers::default();
 		self.nnue.reset(&self.board);
 		self.noisy_history.clear();
@@ -134,6 +172,7 @@ impl SearchData {
 		self.root_move = RootMove::default();
 		self.time_manager = TimeManager::new(Limits::Infinite, 0, 0);
 		self.stack = SearchStack::default();
+		self.continuation_history.clear();
 	}
 
 	pub fn new_search(&mut self) {
@@ -142,6 +181,30 @@ impl SearchData {
 		self.nnue.reset(&self.board);
 		self.pv_table.clear(0);
 		self.root_move = RootMove::default();
+	}
+
+	/// What to add to the raw eval: pawn structure, plus each colour's non-pawn pieces
+	pub fn correction(&self) -> i32 {
+		let stm = self.board.side_to_move();
+		(self.pawn_correction_history.get(stm, self.board.pawn_key())
+			+ self
+				.correction_history
+				.get(stm, self.board.non_pawn_key(Color::White))
+			+ self
+				.correction_history
+				.get(stm, self.board.non_pawn_key(Color::Black)))
+			/ params::CORRHIST_DIV
+	}
+
+	/// Moves all three corrections toward the search result
+	pub fn update_correction(&mut self, bonus: i32) {
+		let stm = self.board.side_to_move();
+		let pawn_key = self.board.pawn_key();
+		let white_key = self.board.non_pawn_key(Color::White);
+		let black_key = self.board.non_pawn_key(Color::Black);
+		self.pawn_correction_history.update(stm, pawn_key, bonus);
+		self.correction_history.update(stm, white_key, bonus);
+		self.correction_history.update(stm, black_key, bonus);
 	}
 
 	pub fn evaluate(&mut self) -> i32 {
@@ -193,20 +256,69 @@ impl SearchData {
 		self.time_manager.elapsed().as_nanos()
 	}
 
+	pub fn score_quiet_move(&self, mv: Move, piece: Piece, ply: i32) -> i32 {
+		let stm = self.board.side_to_move();
+		let threats = self.board.attacks_by_color(!stm);
+		let p1 = &self.stack[ply - 1];
+		let p2 = &self.stack[ply - 2];
+
+		self.quiet_history.get(threats, stm, mv)
+			+ self
+				.continuation_history
+				.get(p1.moved_piece, p1.moved_to, piece, mv.to()) as i32
+				* params::CONTHIST_WEIGHT1_MULT
+				/ 256 + self
+			.continuation_history
+			.get(p2.moved_piece, p2.moved_to, piece, mv.to()) as i32
+			* params::CONTHIST_WEIGHT2_MULT
+			/ 256
+	}
+
 	pub fn to_uci_info(&self) -> String {
+		self.line_uci_info(&self.root_move, 1)
+	}
+
+	/// One "info" line for a root line (MultiPV index `multipv`, from 1)
+	pub fn line_uci_info(&self, line: &RootMove, multipv: usize) -> String {
 		let time_ms = self.elapsed_ms();
 		let nodes = self.nodes();
 		let nps: u128 = (nodes as u128) * 1_000_000 / self.elapsed_us().max(1);
+		let material = (self.board.pieces(PieceType::Pawn).popcount()
+			+ 3 * (self.board.pieces(PieceType::Knight).popcount()
+				+ self.board.pieces(PieceType::Bishop).popcount())
+			+ 5 * self.board.pieces(PieceType::Rook).popcount()
+			+ 9 * self.board.pieces(PieceType::Queen).popcount()) as i32;
 
-		let mut uci_out = String::from(format!("info depth {} seldepth {} ", self.completed_depth, self.sel_depth));
+		let mut uci_out = String::from(format!(
+			"info depth {} seldepth {} multipv {} ",
+			self.completed_depth, self.sel_depth, multipv
+		));
 
-		if self.root_move.score.abs() >= Score::MATE_IN_MAX {
+		// Root in the tablebases: the tables' score for the move unless the search found a mate
+		let tb_score = self.root_tb.iter().find(|(m, _)| *m == line.mv).map(|&(_, s)| s);
+		let score = match tb_score {
+			Some(s) if line.score.abs() < Score::MATE_IN_MAX => s,
+			_ => line.score,
+		};
+		if score.abs() >= Score::MATE_IN_MAX {
 			uci_out.push_str(&format!(
 				"score mate {} ",
-				Score::score_to_mate_moves(self.root_move.score)
+				Score::score_to_mate_moves(score)
 			));
+		} else if score.abs() >= Score::TB_WIN_IN_MAX {
+			// tablebase win/loss: 20000 cp less the plies to the tablebase position (like Stockfish's)
+			let plies = Score::TB_WIN - score.abs();
+			uci_out.push_str(&format!("score cp {} ", score.signum() * (20_000 - plies)));
 		} else {
-			uci_out.push_str(&format!("score cp {} ", self.root_move.score));
+			uci_out.push_str(&format!(
+				"score cp {} ",
+				Score::to_display_cp(score, material)
+			));
+		}
+
+		if self.shared_data.show_wdl.load(Ordering::Relaxed) {
+			let (w, d, l) = Score::to_wdl(score, material);
+			uci_out.push_str(&format!("wdl {} {} {} ", w, d, l));
 		}
 
 		uci_out.push_str(&format!("nodes {} ", nodes));
@@ -217,9 +329,11 @@ impl SearchData {
 
 		uci_out.push_str(&format!("hashfull {} ", self.shared_data.tt.hashfull()));
 
-		uci_out.push_str(&format!("pv {}", self.root_move.mv.to_uci()));
-		for mv in self.root_move.pv.line() {
-			uci_out.push_str(&format!(" {}", mv.to_uci()));
+		uci_out.push_str(&format!("tbhits {} ", self.shared_data.tb_hits.load(Ordering::Relaxed)));
+
+		uci_out.push_str(&format!("pv {}", self.board.move_to_uci(line.mv)));
+		for mv in line.pv.line() {
+			uci_out.push_str(&format!(" {}", self.board.move_to_uci(*mv)));
 		}
 
 		uci_out
@@ -245,13 +359,16 @@ struct ThreadNodes(AtomicU64);
 impl NodeCounter {
 	pub fn new(threads: usize) -> Self {
 		Self {
-			slots: (0..threads.max(1)).map(|_| ThreadNodes::default()).collect(),
+			slots: (0..threads.max(1))
+				.map(|_| ThreadNodes::default())
+				.collect(),
 			threads: AtomicUsize::new(1),
 		}
 	}
 
 	pub fn set_threads(&self, threads: usize) {
-		self.threads.store(threads.clamp(1, self.slots.len()), Ordering::Relaxed);
+		self.threads
+			.store(threads.clamp(1, self.slots.len()), Ordering::Relaxed);
 	}
 
 	pub fn increment(&self, thread: usize) {
@@ -266,14 +383,18 @@ impl NodeCounter {
 	/// Every thread's nodes
 	pub fn count(&self) -> u64 {
 		let threads = self.threads.load(Ordering::Relaxed);
-		self.slots[..threads].iter().map(|slot| slot.0.load(Ordering::Relaxed)).sum()
+		self.slots[..threads]
+			.iter()
+			.map(|slot| slot.0.load(Ordering::Relaxed))
+			.sum()
 	}
 
 	pub fn reset(&self) {
-		self.slots.iter().for_each(|slot| slot.0.store(0, Ordering::Relaxed));
+		self.slots
+			.iter()
+			.for_each(|slot| slot.0.store(0, Ordering::Relaxed));
 	}
 }
-
 
 // =================================================================================================
 // LMR
@@ -287,7 +408,8 @@ pub static LMR_TABLE: LazyLock<[[i32; MAX_PLY]; MAX_PLY]> = LazyLock::new(|| {
 });
 fn lmr_reduction(depth: i32, moves_searched: i32) -> i32 {
 	((crate::params::LMR_BASE
-		+ (depth.max(1) as f64).ln() * (moves_searched.max(1) as f64).ln() / crate::params::LMR_DIVISOR)
+		+ (depth.max(1) as f64).ln() * (moves_searched.max(1) as f64).ln()
+			/ crate::params::LMR_DIVISOR)
 		.max(0.0)
 		* 1024.0) as i32
 }
@@ -308,7 +430,9 @@ impl PrincipalVariationTable {
 
 	/// Back to how `default()` makes it, without reallocating
 	pub fn reset(&mut self) {
-		self.table.iter_mut().for_each(|line| *line = [Move::NONE; MAX_PLY + 1]);
+		self.table
+			.iter_mut()
+			.for_each(|line| *line = [Move::NONE; MAX_PLY + 1]);
 		self.len = [0; MAX_PLY + 1];
 	}
 
@@ -393,53 +517,30 @@ impl Default for Killers {
 
 // =================================================================================================
 // Search Stack
+// Has both the static eval stack, and the move history stack
 // =================================================================================================
-/// Per-ply data for the current search path, indexed by `ply` (as `i32`).
-///
-/// The first `STACK_PADDING` entries sit *before* ply 0, so looking back from near the root
-/// (e.g. `stack[ply - 4]` at ply 1) lands on a default entry instead of going out of bounds.
-/// Those padding entries are never written to, so they always hold their defaults (e.g.
-/// `Score::NONE` for `static_eval`), which reads as "no data".
-const STACK_PADDING: usize = 8;
-
-pub struct SearchStack {
-	data: [StackEntry; MAX_PLY + STACK_PADDING + 8],
-}
-
 #[derive(Copy, Clone)]
-pub struct StackEntry {
+pub struct SearchStackEntry {
 	/// `Score::NONE` when there is no static eval (in check, or not searched yet)
 	pub static_eval: ScoreType,
+
+	pub moved_piece: Piece,
+	pub moved_to: Square,
+	pub excluded: Move,
 }
 
-impl Default for StackEntry {
+impl Default for SearchStackEntry {
 	fn default() -> Self {
 		Self {
+			// Improving
 			static_eval: Score::NONE,
+
+			// Cont history
+			moved_to: Square::A1,
+			moved_piece: Piece::None,
+
+			// Singular Extensions
+			excluded: Move::NONE,
 		}
-	}
-}
-
-impl Default for SearchStack {
-	fn default() -> Self {
-		Self {
-			data: [StackEntry::default(); MAX_PLY + STACK_PADDING + 8],
-		}
-	}
-}
-
-impl Index<i32> for SearchStack {
-	type Output = StackEntry;
-
-	fn index(&self, ply: i32) -> &Self::Output {
-		debug_assert!(ply + STACK_PADDING as i32 >= 0);
-		&self.data[(ply + STACK_PADDING as i32) as usize]
-	}
-}
-
-impl IndexMut<i32> for SearchStack {
-	fn index_mut(&mut self, ply: i32) -> &mut Self::Output {
-		debug_assert!(ply + STACK_PADDING as i32 >= 0);
-		&mut self.data[(ply + STACK_PADDING as i32) as usize]
 	}
 }

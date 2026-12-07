@@ -13,7 +13,9 @@ pub enum CastlingDirections {
 	BlackQueenside = 0b1000,
 }
 
-pub const CASTLING_RIGHTS: [u8; 64] = {
+/// Castling rights lost when a piece moves from or to each square (king and rooks' starting squares): 0b1111
+/// everywhere else. Standard chess; a Chess960 board builds its own (`Board::castling_mask`).
+pub const STANDARD_CASTLING_MASK: [u8; 64] = {
 	let mut table = [0b1111u8; 64];
 	table[Square::E1 as usize] = 0b1100; // king moves: lose both white rights
 	table[Square::A1 as usize] = 0b1101; // rook moves/captured: lose white queenside
@@ -24,12 +26,17 @@ pub const CASTLING_RIGHTS: [u8; 64] = {
 	table
 };
 
+/// The castling rooks' starting squares in standard chess, [color][kingside, queenside]
+pub const STANDARD_CASTLING_ROOKS: [[Square; 2]; Color::NUM] =
+	[[Square::H1, Square::A1], [Square::H8, Square::A8]];
+
 impl CastlingDirections {
 	pub const DIRECTIONS: [[Self; 2]; 2] = [
 		[Self::WhiteKingside, Self::WhiteQueenside],
 		[Self::BlackKingside, Self::BlackQueenside],
 	];
 
+	/// Where the king ends up: the g or c file, in Chess960 too (only where it starts from differs)
 	pub const fn king_square(self) -> Square {
 		match self {
 			Self::WhiteKingside => Square::G1,
@@ -38,15 +45,33 @@ impl CastlingDirections {
 			Self::BlackQueenside => Square::C8,
 		}
 	}
-}
 
-pub const fn castling_rook_squares(color: Color, flag: MoveFlag) -> (Square, Square) {
-	match (color, flag) {
-		(Color::White, MoveFlag::CastleKingside) => (Square::H1, Square::F1),
-		(Color::White, MoveFlag::CastleQueenside) => (Square::A1, Square::D1),
-		(Color::Black, MoveFlag::CastleKingside) => (Square::H8, Square::F8),
-		(Color::Black, MoveFlag::CastleQueenside) => (Square::A8, Square::D8),
-		_ => unreachable!(),
+	/// Where the rook ends up: the f or d file
+	pub const fn rook_square(self) -> Square {
+		match self {
+			Self::WhiteKingside => Square::F1,
+			Self::WhiteQueenside => Square::D1,
+			Self::BlackKingside => Square::F8,
+			Self::BlackQueenside => Square::D8,
+		}
+	}
+
+	pub const fn new(color: Color, flag: MoveFlag) -> Self {
+		match (color, flag) {
+			(Color::White, MoveFlag::CastleKingside) => Self::WhiteKingside,
+			(Color::White, MoveFlag::CastleQueenside) => Self::WhiteQueenside,
+			(Color::Black, MoveFlag::CastleKingside) => Self::BlackKingside,
+			(Color::Black, MoveFlag::CastleQueenside) => Self::BlackQueenside,
+			_ => unreachable!(),
+		}
+	}
+
+	/// 0 kingside, 1 queenside (the index into `Board::castling_rooks[color]`)
+	pub const fn side(self) -> usize {
+		match self {
+			Self::WhiteKingside | Self::BlackKingside => 0,
+			Self::WhiteQueenside | Self::BlackQueenside => 1,
+		}
 	}
 }
 
@@ -78,7 +103,8 @@ impl Castling {
 		(self.raw & kind as u8) != 0
 	}
 
-	pub fn to_string(self, _board: &Board) -> String {
+	/// KQkq, or in Chess960 the castling rooks' files (Shredder-FEN: HAha)
+	pub fn to_string(self, board: &Board) -> String {
 		if self.raw == 0 {
 			return "-".to_string();
 		}
@@ -92,11 +118,20 @@ impl Castling {
 			(CastlingDirections::BlackQueenside, 'q', Color::Black),
 		];
 
-		for (kind, symbol, _color) in kinds {
+		for (kind, symbol, color) in kinds {
 			if !self.is_allowed(kind) {
 				continue;
 			}
-			result.push(symbol);
+			if board.is_chess960() {
+				let file = (b'a' + board.castling_rook(kind) as u8 % 8) as char;
+				result.push(if color == Color::White {
+					file.to_ascii_uppercase()
+				} else {
+					file
+				});
+			} else {
+				result.push(symbol);
+			}
 		}
 
 		result
@@ -117,6 +152,7 @@ impl BitOrAssign<CastlingDirections> for Castling {
 	}
 }
 
+/// KQkq only: FEN parsing (board/parse.rs) handles Chess960's rook files, since it needs the pieces
 impl TryFrom<&str> for Castling {
 	type Error = String;
 	fn try_from(value: &str) -> Result<Castling, Self::Error> {

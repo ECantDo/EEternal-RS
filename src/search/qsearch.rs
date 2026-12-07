@@ -1,29 +1,32 @@
-use crate::board::generate_moves::{AllMoves, CapturesOnly};
-use crate::types::move_list::MoveList;
-use crate::types::piece::PieceType;
+use crate::search::move_ordering::CAPTURE_VALUE;
 use crate::{
+	board::generate_moves::{AllMoves, CapturesOnly},
+	params,
 	search::{
-		move_ordering::{CAPTURE_VALUE, OrderedMoves},
+		move_ordering::OrderedMoves,
 		search_types::SearchData,
 		{NodeType, NonPV},
 	},
 	types::{MAX_PLY, moves::Move, score::Score},
+	types::{move_list::MoveList, piece::PieceType, tt::Bound},
 };
-use crate::params::{CORRHIST_DIV, QS_DELTA_MARGIN};
 use std::sync::atomic::Ordering;
 
-pub fn qsearch<NODE: NodeType>(
+pub fn qsearch<Node: NodeType>(
 	search_data: &mut SearchData,
 	mut alpha: i32,
 	beta: i32,
 	ply: i32,
 ) -> i32 {
-	debug_assert!(!NODE::ROOT);
+	debug_assert!(!Node::ROOT);
 	debug_assert!(ply as usize <= MAX_PLY);
 	debug_assert!(-Score::INF <= alpha && alpha < beta && beta <= Score::INF);
 	// debug_assert!(NODE::PV || alpha == beta - 1);
 
-	search_data.shared_data.nodes.increment(search_data.thread_id);
+	search_data
+		.shared_data
+		.nodes
+		.increment(search_data.thread_id);
 	search_data.sel_depth = search_data.sel_depth.max(ply as usize + 1);
 
 	if alpha >= beta {
@@ -34,6 +37,14 @@ pub fn qsearch<NODE: NodeType>(
 		return 0;
 	}
 
+	let hash = search_data.board.hash();
+	let tt_probe = search_data.shared_data.tt.probe(hash, 0, alpha, beta, ply);
+	if let Some(score) = tt_probe.score {
+		return score;
+	}
+	
+	let tt_pv = Node::PV || tt_probe.tt_pv;
+
 	if search_data.time_manager.check_time(search_data)
 		|| search_data.shared_data.stop.load(Ordering::Relaxed)
 	{
@@ -41,21 +52,36 @@ pub fn qsearch<NODE: NodeType>(
 	}
 
 	let in_check = search_data.board.in_check();
-	let stm = search_data.board.side_to_move();
 
-	let stand_pat: i32;
+	let alpha_orig = alpha;
+	let mut stand_pat: i32;
+
 	if in_check {
 		stand_pat = Score::mated_in(ply);
 	} else {
 		let raw_eval = search_data.evaluate();
+
 		// /32 failed SPRT (-33 with the fail-low fix), /64 passed
-		let correction: i32 = search_data
-			.pawn_correction_history
-			.get(stm, search_data.board.pawn_key())
-			/ CORRHIST_DIV;
-		stand_pat = (raw_eval + correction).clamp(-Score::MATE_IN_MAX + 1, Score::MATE_IN_MAX - 1);
+		let correction: i32 = search_data.correction();
+		stand_pat = (raw_eval + correction).clamp(-Score::TB_WIN_IN_MAX + 1, Score::TB_WIN_IN_MAX - 1);
+
+		if tt_probe.depth != -1 {
+			if tt_probe.bound == Bound::Lower {
+				if tt_probe.tt_score > stand_pat {
+					stand_pat = tt_probe.tt_score;
+				}
+			} else {
+				if tt_probe.tt_score < stand_pat {
+					stand_pat = tt_probe.tt_score;
+				}
+			}
+		}
 
 		if stand_pat >= beta {
+			search_data
+				.shared_data
+				.tt
+				.store(hash, Move::NONE, 0, stand_pat, Bound::Lower, ply, tt_pv);
 			return stand_pat;
 		}
 		if stand_pat > alpha {
@@ -83,15 +109,20 @@ pub fn qsearch<NODE: NodeType>(
 	}
 
 	let mut best_score: i32 = stand_pat;
+	let mut best_move: Move = Move::NONE;
+
 	let mut ordered_moves = OrderedMoves::new(&mut move_list);
-	ordered_moves.score_moves(search_data, Move::NONE, ply);
+	ordered_moves.score_moves(search_data, tt_probe.best_move, ply);
 
 	for move_entry in ordered_moves {
 		let mv = move_entry.mv();
 
 		// Don't prune when in check ; must search all positions
-		if !in_check {
+		// also don't prune TT
+		if !in_check && mv != tt_probe.best_move {
+			// let move_score = move_entry.score();
 			let see_score = move_entry.score() - CAPTURE_VALUE;
+
 			// SEE pruning: skip captures that lose material outright.
 			if see_score < 0 {
 				continue;
@@ -105,10 +136,16 @@ pub fn qsearch<NODE: NodeType>(
 			};
 
 			let captured_value: i32 = captured_type.value();
-			if stand_pat + captured_value + QS_DELTA_MARGIN < alpha {
+			if stand_pat + captured_value + params::QS_DELTA_MARGIN < alpha {
 				continue;
 			}
 		}
+
+		#[cfg(feature = "prefetch")]
+		search_data
+			.shared_data
+			.tt
+			.prefetch(search_data.board.key_after(mv));
 
 		search_data.make_move(mv);
 		let score = -qsearch::<NonPV>(search_data, -beta, -alpha, ply + 1);
@@ -119,14 +156,30 @@ pub fn qsearch<NODE: NodeType>(
 		}
 		if score > best_score {
 			best_score = score;
-		}
-		if score > alpha {
-			alpha = score;
-		}
-		if alpha >= beta {
-			break;
+			best_move = mv;
+
+			if score > alpha {
+				alpha = score;
+
+				if alpha >= beta {
+					break;
+				}
+			}
 		}
 	}
+
+	let bound = if best_score >= beta {
+		Bound::Lower
+	} else if best_score > alpha_orig {
+		Bound::Exact
+	} else {
+		Bound::Upper
+	};
+
+	search_data
+		.shared_data
+		.tt
+		.store(hash, best_move, 0, best_score, bound, ply, tt_pv);
 
 	best_score
 }

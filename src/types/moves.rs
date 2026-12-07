@@ -90,6 +90,7 @@ impl Move {
 		PieceType::new(((self.flag() as usize) & 3) + PieceType::Knight as usize)
 	}
 
+	/// Castles print as the king's move (e1g1): for Chess960's king takes own rook, use `Board::move_to_uci`
 	pub fn to_uci(self) -> String {
 		let mut output = format!("{}{}", self.from(), self.to());
 
