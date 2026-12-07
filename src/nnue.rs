@@ -763,7 +763,9 @@ mod forward {
 	}
 
 	// ---- scalar fallback: portable, relies on LLVM auto-vectorization ----
-	#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
+	// Multilayer: wasm uses this module's pairwise + layer 1 (its row updates come from the simd128 module)
+	#[cfg(not(target_feature = "avx2"))]
+	#[cfg_attr(target_feature = "simd128", allow(dead_code))]
 	mod scalar {
 		use super::{Accumulator, NNUEParams};
 		use crate::nnue::{L1, QA};
@@ -895,8 +897,6 @@ mod forward {
 	#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 	mod simd128 {
 		use super::{Accumulator, NNUEParams};
-		use crate::nnue::{QA, QB, SCALE};
-		use crate::types::color::Color;
 		use std::arch::wasm32::*;
 
 		unsafe fn load(src: *const i16) -> v128 {
@@ -1054,46 +1054,6 @@ mod forward {
 				&w[sub2.1],
 			);
 		}
-
-		/// `sum(clamp(v)^2 * w)` as `dot(v, v * w)`, same as the AVX2 `screlu_dot` (see there for why `v * w` fits)
-		fn screlu_dot<const H: usize>(acc: &[i16; H], weights: &[i16; H]) -> v128 {
-			let zero = i16x8_splat(0);
-			let qa = i16x8_splat(QA as i16);
-			let mut sum = i32x4_splat(0);
-			for i in (0..H).step_by(8) {
-				let (v, w) = unsafe { (load(acc.as_ptr().add(i)), load(weights.as_ptr().add(i))) };
-				let v = i16x8_min(i16x8_max(v, zero), qa);
-				sum = i32x4_add(sum, i32x4_dot_i16x8(v, i16x8_mul(v, w)));
-			}
-			sum
-		}
-
-		pub fn output<const H: usize>(
-			acc: &Accumulator<H>,
-			stm: Color,
-			params: &NNUEParams<H>,
-			bucket: usize,
-		) -> i32 {
-			let (us, them) = match stm {
-				Color::White => (&acc.white, &acc.black),
-				Color::Black => (&acc.black, &acc.white),
-			};
-
-			let [w0, w1] = &params.output_weights[bucket];
-			let sum = i32x4_add(screlu_dot(us, w0), screlu_dot(them, w1));
-
-			let mut output = i32x4_extract_lane::<0>(sum)
-				+ i32x4_extract_lane::<1>(sum)
-				+ i32x4_extract_lane::<2>(sum)
-				+ i32x4_extract_lane::<3>(sum);
-
-			output /= QA;
-			output += params.output_bias[bucket] as i32;
-			output *= SCALE;
-			output /= QA * QB;
-
-			output
-		}
 	}
 
 	// ---- AVX2 backend: direct port of the original evaluateNNUE/addWeightsSIMD/
@@ -1101,7 +1061,10 @@ mod forward {
 	// doesn't depend on the accumulator/weight arrays having any particular
 	// alignment - a few cycles slower per load than aligned intrinsics on paper,
 	// but a non-issue on any CPU that actually has AVX2 (Sandy Bridge or newer).
-	#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
+	// Multilayer: pairwise + layer 1 live here, so AVX-512 builds use this module too (only its row updates are
+	// replaced by the AVX-512 ones there)
+	#[cfg(target_feature = "avx2")]
+	#[cfg_attr(target_feature = "avx512bw", allow(dead_code))]
 	mod avx2 {
 		use super::{Accumulator, NNUEParams};
 		use crate::nnue::{BIG_HIDDEN, L1, QA};
@@ -1417,8 +1380,6 @@ mod forward {
 	#[cfg(target_feature = "avx512bw")]
 	mod avx512 {
 		use super::{Accumulator, NNUEParams};
-		use crate::nnue::{QA, QB, SCALE};
-		use crate::types::color::Color;
 		use std::arch::x86_64::*;
 
 		const LANES: usize = 32;
@@ -1572,50 +1533,6 @@ mod forward {
 				add2_sub2_half(&mut out.white, &input.white, &w[add1.0], &w[add2.0], &w[sub1.0], &w[sub2.0]);
 				add2_sub2_half(&mut out.black, &input.black, &w[add1.1], &w[add2.1], &w[sub1.1], &w[sub2.1]);
 			}
-		}
-
-		/// One half's share of the SCReLU dot product, `madd(v, v * w)` as in the AVX2 version (`v * w` fits an i16).
-		#[target_feature(enable = "avx512bw")]
-		unsafe fn screlu_dot<const H: usize>(acc: &[i16; H], weights: &[i16; H]) -> __m512i {
-			const { assert!(H % LANES == 0) };
-			let zero = _mm512_setzero_si512();
-			let qa = _mm512_set1_epi16(QA as i16);
-			let mut sum = _mm512_setzero_si512();
-			unsafe {
-				for i in (0..H).step_by(LANES) {
-					let v = load(acc.as_ptr().add(i));
-					let w = load(weights.as_ptr().add(i));
-					let v = _mm512_min_epi16(_mm512_max_epi16(v, zero), qa);
-					let vw = _mm512_mullo_epi16(v, w);
-					sum = _mm512_add_epi32(sum, _mm512_madd_epi16(v, vw));
-				}
-			}
-			sum
-		}
-
-		#[target_feature(enable = "avx512bw")]
-		pub unsafe fn output<const H: usize>(
-			acc: &Accumulator<H>,
-			stm: Color,
-			params: &NNUEParams<H>,
-			bucket: usize,
-		) -> i32 {
-			let (us, them) = match stm {
-				Color::White => (&acc.white, &acc.black),
-				Color::Black => (&acc.black, &acc.white),
-			};
-
-			let [w0, w1] = &params.output_weights[bucket];
-			// 16 x i32 lanes -> scalar (wrapping adds, like the AVX2 reduction)
-			let mut output =
-				unsafe { _mm512_reduce_add_epi32(_mm512_add_epi32(screlu_dot(us, w0), screlu_dot(them, w1))) };
-
-			output /= QA;
-			output += params.output_bias[bucket] as i32;
-			output *= SCALE;
-			output /= QA * QB;
-
-			output
 		}
 	}
 }
