@@ -182,22 +182,26 @@ pub fn feature(persp: Color, flip: bool, attacker: usize, from: u8, attacked: us
 	relative_index(attacker, from, attacked, to)
 }
 
-/// A pair as one number: attacker (4 bits), from, to, attacked (4 bits), in the order `for_each_threat` makes them
+/// A pair as one number: attacker (4 bits), to, from, attacked (4 bits): the order `for_each_threat` makes them in
 #[inline]
 pub const fn pack(attacker: usize, from: u8, attacked: usize, to: u8) -> u32 {
-	(attacker as u32) << 16 | (from as u32) << 10 | (to as u32) << 4 | attacked as u32
+	(attacker as u32) << 16 | (to as u32) << 10 | (from as u32) << 4 | attacked as u32
 }
 
 #[inline]
 pub const fn unpack(key: u32) -> (usize, u8, usize, u8) {
-	((key >> 16) as usize, ((key >> 10) & 63) as u8, (key & 15) as usize, ((key >> 4) & 63) as u8)
+	((key >> 16) as usize, ((key >> 4) & 63) as u8, (key & 15) as usize, ((key >> 10) & 63) as u8)
 }
 
-/// Every attacker/attacked pair of a position given as `pieces[colour][type]` (real colours: White moves up), in
-/// increasing `pack` order. Attacks use the plain occupancy (no x-rays).
-pub fn for_each_threat(pieces: &[[Bitboard; 6]; 2], mut f: impl FnMut(usize, u8, usize, u8)) {
-	use crate::attacking::{get_bishop_attacks, get_king_attacks, get_knight_attacks, get_pawn_attacks, get_queen_attacks, get_rook_attacks};
-	use crate::types::square::Square;
+/// Every attacker/attacked pair of a position, from the board's own threat maps: `threats` = `piece_threats`
+/// (`Board::piece_type_attacks`, or `board::piece_threats_of` from bare bitboards), `pieces` = [colour][type]
+/// bitboards (White = 0, Pawn..King). Each occupied square a piece type attacks is traced back to the pieces of that
+/// type attacking it (a reverse lookup with the same occupancy, the enemy king left out). Made in increasing `pack`
+/// order: attacker, target square, attacker square.
+pub fn for_each_threat(threats: &[[Bitboard; 6]; 2], pieces: &[[Bitboard; 6]; 2], mut f: impl FnMut(usize, u8, usize, u8)) {
+	use crate::types::{piece::PieceType, square::Square};
+	const TYPES: [PieceType; 6] =
+		[PieceType::Pawn, PieceType::Knight, PieceType::Bishop, PieceType::Rook, PieceType::Queen, PieceType::King];
 
 	let mut occ = 0u64;
 	let mut mailbox = [12u8; 64];
@@ -211,27 +215,22 @@ pub fn for_each_threat(pieces: &[[Bitboard; 6]; 2], mut f: impl FnMut(usize, u8,
 			}
 		}
 	}
-	let occ_bb = Bitboard(occ);
-	for p in 0..12 {
-		let (c, t) = (p / 6, p % 6);
-		let mut b = pieces[c][t].0;
-		while b != 0 {
-			let from = b.trailing_zeros() as u8;
-			b &= b - 1;
-			let sq = Square::new(from);
-			let att = match t {
-				0 => get_pawn_attacks(sq, if c == 0 { Color::White } else { Color::Black }),
-				1 => get_knight_attacks(sq),
-				2 => get_bishop_attacks(sq, occ_bb),
-				3 => get_rook_attacks(sq, occ_bb),
-				4 => get_queen_attacks(sq, occ_bb),
-				_ => get_king_attacks(sq),
-			};
-			let mut hit = att.0 & occ;
+	for c in 0..2 {
+		let color = if c == 0 { Color::White } else { Color::Black };
+		let occ_missing_their_king = Bitboard(occ ^ pieces[1 - c][5].0);
+		for t in 0..6 {
+			// pawns of `color` attacking a square stand where the other colour's pawn on it would attack
+			let back = crate::board::attack_fn_for(if t == PAWN { !color } else { color }, TYPES[t]);
+			let mut hit = threats[c][t].0 & occ;
 			while hit != 0 {
 				let to = hit.trailing_zeros() as u8;
 				hit &= hit - 1;
-				f(p, from, mailbox[to as usize] as usize, to);
+				let mut from_bb = back(Square::new(to), occ_missing_their_king).0 & pieces[c][t].0;
+				while from_bb != 0 {
+					let from = from_bb.trailing_zeros() as u8;
+					from_bb &= from_bb - 1;
+					f(c * 6 + t, from, mailbox[to as usize] as usize, to);
+				}
 			}
 		}
 	}
@@ -240,7 +239,8 @@ pub fn for_each_threat(pieces: &[[Bitboard; 6]; 2], mut f: impl FnMut(usize, u8,
 /// Every active threat feature for `persp` (sorted): for checks and tests
 pub fn features(pieces: &[[Bitboard; 6]; 2], persp: Color, flip: bool) -> Vec<usize> {
 	let mut out = Vec::new();
-	for_each_threat(pieces, |a, from, q, to| {
+	let threats = crate::board::piece_threats_of(pieces);
+	for_each_threat(&threats, pieces, |a, from, q, to| {
 		if let Some(i) = feature(persp, flip, a, from, q, to) {
 			out.push(i);
 		}

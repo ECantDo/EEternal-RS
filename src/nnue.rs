@@ -1753,7 +1753,14 @@ impl Default for ThreatList {
 impl ThreatList {
 	fn of(board: &Board) -> Self {
 		let mut list = Self::default();
-		crate::nnue_threats::for_each_threat(&piece_bitboards(board), |a, from, q, to| {
+		// the board's own threat maps (kept up to date by make_move), traced back to the attacking pieces
+		let mut threats = [[Bitboard::default(); 6]; 2];
+		for (c, color) in [Color::White, Color::Black].into_iter().enumerate() {
+			for (t, pt) in PieceType::ALL.into_iter().enumerate() {
+				threats[c][t] = board.piece_type_attacks(color, pt);
+			}
+		}
+		crate::nnue_threats::for_each_threat(&threats, &piece_bitboards(board), |a, from, q, to| {
 			list.keys[list.len] = crate::nnue_threats::pack(a, from, q, to);
 			list.len += 1;
 		});
@@ -2274,6 +2281,14 @@ mod tests {
 			"accumulator differs, {board}"
 		);
 		if super::THREATS {
+			// the board's incremental threat maps == the trainer's from-scratch ones
+			let pieces = super::piece_bitboards(board);
+			let fresh_threats = crate::board::piece_threats_of(&pieces);
+			for (c, color) in [Color::White, Color::Black].into_iter().enumerate() {
+				for (t, pt) in PieceType::ALL.into_iter().enumerate() {
+					assert_eq!(board.piece_type_attacks(color, pt), fresh_threats[c][t], "piece threats differ, {board}");
+				}
+			}
 			let (t, ft) = (&net.stack[net.index].threat, &fresh.stack[0].threat);
 			assert!(t.white == ft.white && t.black == ft.black, "threat accumulator differs, {board}");
 		}
