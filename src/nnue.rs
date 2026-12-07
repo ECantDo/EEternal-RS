@@ -1846,10 +1846,9 @@ struct StackEntry<const H: usize> {
 	/// Per colour: how that perspective sees the board (mirroring and king
 	/// bucket). Only meaningful while `accurate`.
 	slots: [KingSlot; 2],
-	/// Threat builds: the threat features' sum (no biases), the position's attacker/attacked pairs it was built from
-	/// (sorted `nnue_threats::pack` keys) and each perspective's mirroring then. Only meaningful while `threat_ok`.
+	/// Threat builds: the threat features' sum (no biases) and each perspective's mirroring it was built with. Only
+	/// meaningful while `threat_ok`.
 	threat: Accumulator<H>,
-	threats: ThreatList,
 	threat_flip: [bool; 2],
 	threat_ok: bool,
 }
@@ -1917,6 +1916,158 @@ fn threat_rows_of(keys: &[u32], persp: Color, flip: bool, out: &mut [usize]) -> 
 	n
 }
 
+/// Most pairs gone + new `ensure_threats` updates by; past it (or past the pairs the position has, about) it builds
+/// from zero instead
+const MAX_DIRTY: usize = 96;
+
+/// The pieces, for working out which threat pairs moves change without listing them all (the way Stockfish's
+/// `do_move` finds its dirty threats): taking a piece off a square or putting one on changes only
+///   * the pairs of the piece itself (it attacks from there)
+///   * the pairs attacking that square (pawns, knights, kings, sliders)
+///   * the pairs of sliders whose rays cross the square (they now see past it, or stop at it)
+/// and each of those is found from that square. Pieces are colour * 6 + type (White = 0), 12 = empty; sliders see
+/// through the enemy king, as the board's threat maps do.
+struct ThreatWalk {
+	pieces: [[u64; 6]; 2],
+	occ: u64,
+	mailbox: [u8; 64],
+}
+
+impl ThreatWalk {
+	fn of(board: &Board) -> Self {
+		let bbs = piece_bitboards(board);
+		let mut walk = Self { pieces: [[0; 6]; 2], occ: 0, mailbox: [12; 64] };
+		for c in 0..2 {
+			for t in 0..6 {
+				let mut b = bbs[c][t].0;
+				walk.pieces[c][t] = b;
+				walk.occ |= b;
+				while b != 0 {
+					walk.mailbox[b.trailing_zeros() as usize] = (c * 6 + t) as u8;
+					b &= b - 1;
+				}
+			}
+		}
+		walk
+	}
+
+	/// What a piece of colour `c` sees through: everything but the enemy king
+	#[inline]
+	fn view(&self, c: usize) -> u64 {
+		self.occ ^ self.pieces[1 - c][5]
+	}
+
+	/// Squares piece `a` on `from` attacks, as the board's threat maps have it
+	#[inline]
+	fn attacks(&self, a: usize, from: u8) -> u64 {
+		use crate::attacking::*;
+		let sq = Square::new(from);
+		let c = a / 6;
+		match a % 6 {
+			0 => get_pawn_attacks(sq, if c == 0 { Color::White } else { Color::Black }).0,
+			1 => get_knight_attacks(sq).0,
+			2 => get_bishop_attacks(sq, Bitboard(self.view(c))).0,
+			3 => get_rook_attacks(sq, Bitboard(self.view(c))).0,
+			4 => get_queen_attacks(sq, Bitboard(self.view(c))).0,
+			_ => get_king_attacks(sq).0,
+		}
+	}
+
+	/// Puts piece `a` on the empty square `sq` (`on`) or takes it off. The pairs that appear go to `appear`, the ones
+	/// that go to `vanish`; false if either list would overflow.
+	fn toggle(&mut self, a: usize, sq: u8, on: bool, appear: &mut [u32], na: &mut usize, vanish: &mut [u32], nv: &mut usize) -> bool {
+		use crate::attacking::*;
+		use crate::nnue_threats::pack;
+		let s = Square::new(sq);
+		let bit = 1u64 << sq;
+		debug_assert_eq!(self.occ & bit != 0, !on);
+
+		// sliders whose rays reach `sq` (not the piece on it): their pairs are worked out before and after. A ray
+		// reaches `sq` the same whether or not it's occupied, so this is the same set both times.
+		let mut sliders = [(0u8, 0u8, 0u64); 16];
+		let mut n = 0;
+		for c in 0..2 {
+			let view = Bitboard(self.view(c));
+			let p = &self.pieces[c];
+			let mut from = (get_bishop_attacks(s, view).0 & (p[2] | p[4])) | (get_rook_attacks(s, view).0 & (p[3] | p[4]));
+			from &= !bit;
+			while from != 0 {
+				let f = from.trailing_zeros() as u8;
+				from &= from - 1;
+				let attacker = self.mailbox[f as usize];
+				sliders[n] = (attacker, f, self.attacks(attacker as usize, f) & self.occ);
+				n += 1;
+			}
+		}
+
+		// the piece's own pairs and the non-sliders attacking `sq`: there only while the piece is
+		let own = |walk: &Self, out: &mut [u32], len: &mut usize| -> bool {
+			let mut targets = walk.attacks(a, sq) & walk.occ & !bit;
+			let room = out.len() - *len;
+			let mut attackers = [0u64; 6];
+			let mut count = targets.count_ones() as usize;
+			for c in 0..2 {
+				let colour = if c == 0 { Color::White } else { Color::Black };
+				// a pawn of `colour` attacks `sq` from where the other colour's pawn on `sq` would attack
+				attackers[c * 3] = get_pawn_attacks(s, !colour).0 & walk.pieces[c][0];
+				attackers[c * 3 + 1] = get_knight_attacks(s).0 & walk.pieces[c][1];
+				attackers[c * 3 + 2] = get_king_attacks(s).0 & walk.pieces[c][5];
+			}
+			count += attackers.iter().map(|b| b.count_ones() as usize).sum::<usize>();
+			if count > room {
+				return false;
+			}
+			while targets != 0 {
+				let to = targets.trailing_zeros() as u8;
+				targets &= targets - 1;
+				out[*len] = pack(a, sq, walk.mailbox[to as usize] as usize, to);
+				*len += 1;
+			}
+			for (k, &b) in attackers.iter().enumerate() {
+				let attacker = (k / 3) * 6 + [0, 1, 5][k % 3];
+				let mut b = b;
+				while b != 0 {
+					let from = b.trailing_zeros() as u8;
+					b &= b - 1;
+					out[*len] = pack(attacker, from, a, sq);
+					*len += 1;
+				}
+			}
+			true
+		};
+
+		if !on && !own(self, vanish, nv) {
+			return false;
+		}
+		let (c, t) = (a / 6, a % 6);
+		self.pieces[c][t] ^= bit;
+		self.occ ^= bit;
+		self.mailbox[sq as usize] = if on { a as u8 } else { 12 };
+		if on && !own(self, appear, na) {
+			return false;
+		}
+
+		for &(attacker, f, before) in &sliders[..n] {
+			let after = self.attacks(attacker as usize, f) & self.occ;
+			for (mut b, out, len, on_board) in [(after & !before, &mut *appear, &mut *na, true), (before & !after, &mut *vanish, &mut *nv, false)] {
+				if b.count_ones() as usize > out.len() - *len {
+					return false;
+				}
+				while b != 0 {
+					let to = b.trailing_zeros() as u8;
+					b &= b - 1;
+					// the piece there: `sq`'s is `a` (on the board only on its side of the change), the rest didn't move
+					let q = if to == sq { a } else { self.mailbox[to as usize] as usize };
+					debug_assert!(to != sq || on == on_board);
+					out[*len] = pack(attacker as usize, f, q, to);
+					*len += 1;
+				}
+			}
+		}
+		true
+	}
+}
+
 /// One net's parameters and accumulator stack
 struct Network<const H: usize> {
 	parameters: Option<&'static NNUEParams<H>>,
@@ -1929,8 +2080,8 @@ struct Network<const H: usize> {
 
 /// The pairs gone and new since the ply the threat accumulator is updated from, and the rows to add and remove
 struct ThreatScratch {
-	gone: [u32; crate::nnue_threats::MAX_THREATS],
-	new: [u32; crate::nnue_threats::MAX_THREATS],
+	gone: [u32; MAX_DIRTY],
+	new: [u32; MAX_DIRTY],
 	add: [usize; crate::nnue_threats::MAX_THREATS],
 	sub: [usize; crate::nnue_threats::MAX_THREATS],
 }
@@ -1943,8 +2094,8 @@ impl<const H: usize> Network<H> {
 			index: 0,
 			finny: FinnyTable::new(),
 			threat_scratch: Box::new(ThreatScratch {
-				gone: [0; crate::nnue_threats::MAX_THREATS],
-				new: [0; crate::nnue_threats::MAX_THREATS],
+				gone: [0; MAX_DIRTY],
+				new: [0; MAX_DIRTY],
 				add: [0; crate::nnue_threats::MAX_THREATS],
 				sub: [0; crate::nnue_threats::MAX_THREATS],
 			}),
@@ -2051,7 +2202,6 @@ impl<const H: usize> Network<H> {
 		if self.stack[index].threat_ok {
 			return;
 		}
-		let list = ThreatList::of(board);
 		let flip = [
 			king_slot(Color::White, board.king_square(Color::White)).flip,
 			king_slot(Color::Black, board.king_square(Color::Black)).flip,
@@ -2059,41 +2209,54 @@ impl<const H: usize> Network<H> {
 		let (before, after) = self.stack.split_at_mut(index);
 		let entry = &mut after[0];
 		let scratch = &mut *self.threat_scratch;
-		// Update from the nearest ply above whose threat accumulator is up to date: the lists are sorted sets, so the
-		// difference works from any ancestor, not only the parent (search often skips evaluating a ply)
-		let base = before.iter().rev().find(|p| p.threat_ok);
 
-		// the pairs only there (gone) and only here (new)
+		// Update from the nearest ply above whose threat accumulator is up to date (search often skips evaluating a
+		// ply): undo the moves since, from this position back to that one, noting the pairs each piece taken off or
+		// put back changes. A pair that vanishes going back is one the moves added, one that appears is one they
+		// removed. Pairs are board squares and pieces, not features, so a king crossing the d/e line and back in
+		// between doesn't matter; only whether each perspective's mirroring is the same as there.
+		let base_at = before.iter().rposition(|p| p.threat_ok);
 		let (mut gone, mut new) = (0, 0);
-		if let Some(b) = base {
-			let (a, l) = (b.threats.as_slice(), list.as_slice());
-			let (mut i, mut j) = (0, 0);
-			while i < a.len() || j < l.len() {
-				if j == l.len() || (i < a.len() && a[i] < l[j]) {
-					scratch.gone[gone] = a[i];
-					gone += 1;
-					i += 1;
-				} else if i == a.len() || l[j] < a[i] {
-					scratch.new[new] = l[j];
-					new += 1;
-					j += 1;
-				} else {
-					i += 1;
-					j += 1;
+		let mut walked = base_at.is_some_and(|k| before[k].threat_flip.iter().zip(flip).any(|(&a, b)| a == b));
+		if walked {
+			let mut walk = ThreatWalk::of(board);
+			let k = base_at.unwrap();
+			'plies: for e in std::iter::once(&*entry).chain(before[k + 1..].iter().rev()) {
+				let (added, n_added, removed, n_removed) = e.delta.changes();
+				for (on, &(piece, sq)) in added[..n_added].iter().map(|x| (false, x)).chain(removed[..n_removed].iter().map(|x| (true, x))) {
+					let a = piece.color() as usize * 6 + piece.piece_type() as usize;
+					if !walk.toggle(a, sq as u8, on, &mut scratch.gone, &mut gone, &mut scratch.new, &mut new) {
+						walked = false;
+						break 'plies;
+					}
+				}
+			}
+			// pairs both added and removed on the way (a piece moving off and back, a slider's ray opening and
+			// closing): their rows would cancel, so they're dropped before any row is read
+			if walked {
+				let mut i = 0;
+				while i < new {
+					if let Some(j) = scratch.gone[..gone].iter().position(|&g| g == scratch.new[i]) {
+						gone -= 1;
+						scratch.gone[j] = scratch.gone[gone];
+						new -= 1;
+						scratch.new[i] = scratch.new[new];
+					} else {
+						i += 1;
+					}
 				}
 			}
 		}
-		// a long way back the difference can be bigger than the position itself: then build from zero
-		let diff = base.filter(|_| gone + new < list.len);
 
 		let zero = [0i16; H];
+		let mut list = None;
 		for (p, persp) in [Color::White, Color::Black].into_iter().enumerate() {
 			let out = match persp {
 				Color::White => &mut entry.threat.white,
 				Color::Black => &mut entry.threat.black,
 			};
-			match diff {
-				Some(b) if b.threat_flip[p] == flip[p] => {
+			match base_at.map(|k| &before[k]) {
+				Some(b) if walked && b.threat_flip[p] == flip[p] => {
 					let na = threat_rows_of(&scratch.new[..new], persp, flip[p], &mut scratch.add);
 					let ns = threat_rows_of(&scratch.gone[..gone], persp, flip[p], &mut scratch.sub);
 					let input = match persp {
@@ -2103,12 +2266,12 @@ impl<const H: usize> Network<H> {
 					forward::replay_threat_rows(input, out, params, &scratch.add[..na], &scratch.sub[..ns]);
 				}
 				_ => {
+					let list = list.get_or_insert_with(|| ThreatList::of(board));
 					let na = threat_rows_of(list.as_slice(), persp, flip[p], &mut scratch.add);
 					forward::replay_threat_rows(&zero, out, params, &scratch.add[..na], &[]);
 				}
 			}
 		}
-		entry.threats = list;
 		entry.threat_flip = flip;
 		entry.threat_ok = true;
 	}
