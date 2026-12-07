@@ -50,7 +50,18 @@ use crate::{
 pub const INPUT_SIZE: usize = 768;
 pub const KING_BUCKETS: usize = 4;
 /// Rows of input weights: one block of 768 per king bucket
-pub const INPUT_ROWS: usize = INPUT_SIZE * KING_BUCKETS;
+pub const INPUT_ROWS: usize = INPUT_SIZE * KING_BUCKETS + THREAT_ROWS;
+
+/// Threat inputs (Cargo feature `threats`, see `nnue_threats`): its 66,864 rows after the king buckets' 3072,
+/// perspective relative and mirrored like the piece features, not king bucketed. They live in their own accumulator
+/// (`StackEntry::threat`), updated from the parent ply's pair list, and are added to the piece accumulator before
+/// the pairwise activation.
+pub const THREAT_ROWS: usize = if cfg!(feature = "threats") { crate::nnue_threats::THREAT_FEATURES } else { 0 };
+const THREATS: bool = THREAT_ROWS > 0;
+/// First threat row
+const THREAT_OFFSET: usize = INPUT_SIZE * KING_BUCKETS;
+#[cfg(all(feature = "threats", feature = "embed-nnue"))]
+compile_error!("threat nets aren't embedded: build with --no-default-features --features threats,... and load one with EvalFile");
 /// Layer stacks, picked by piece count
 pub const STACKS: usize = 8;
 pub const L1: usize = 16;
@@ -1719,6 +1730,65 @@ struct StackEntry<const H: usize> {
 	/// Per colour: how that perspective sees the board (mirroring and king
 	/// bucket). Only meaningful while `accurate`.
 	slots: [KingSlot; 2],
+	/// Threat builds: the threat features' sum (no biases), the position's attacker/attacked pairs it was built from
+	/// (sorted `nnue_threats::pack` keys) and each perspective's mirroring then. Only meaningful while `threat_ok`.
+	threat: Accumulator<H>,
+	threats: ThreatList,
+	threat_flip: [bool; 2],
+	threat_ok: bool,
+}
+
+/// A position's attacker/attacked pairs, sorted
+#[derive(Clone, Copy)]
+struct ThreatList {
+	keys: [u32; crate::nnue_threats::MAX_THREATS],
+	len: usize,
+}
+
+impl Default for ThreatList {
+	fn default() -> Self {
+		Self { keys: [0; crate::nnue_threats::MAX_THREATS], len: 0 }
+	}
+}
+
+impl ThreatList {
+	fn of(board: &Board) -> Self {
+		let mut list = Self::default();
+		crate::nnue_threats::for_each_threat(&piece_bitboards(board), |a, from, q, to| {
+			list.keys[list.len] = crate::nnue_threats::pack(a, from, q, to);
+			list.len += 1;
+		});
+		// `for_each_threat` goes attacker by attacker, square by square, target by target: already in key order
+		debug_assert!(list.keys[..list.len].is_sorted());
+		list
+	}
+
+	fn as_slice(&self) -> &[u32] {
+		&self.keys[..self.len]
+	}
+}
+
+/// `board`'s pieces as [colour][type] bitboards (White = 0; Pawn..King)
+fn piece_bitboards(board: &Board) -> [[Bitboard; 6]; 2] {
+	const TYPES: [PieceType; 6] =
+		[PieceType::Pawn, PieceType::Knight, PieceType::Bishop, PieceType::Rook, PieceType::Queen, PieceType::King];
+	let mut out = [[Bitboard::default(); 6]; 2];
+	for (c, color) in [Color::White, Color::Black].into_iter().enumerate() {
+		for (t, &pt) in TYPES.iter().enumerate() {
+			out[c][t] = board.colored_pieces(color, pt);
+		}
+	}
+	out
+}
+
+/// Input rows of the threat pairs, for one perspective
+fn threat_rows_of(keys: impl Iterator<Item = u32>, persp: Color, flip: bool, out: &mut Vec<usize>) {
+	for key in keys {
+		let (a, from, q, to) = crate::nnue_threats::unpack(key);
+		if let Some(i) = crate::nnue_threats::feature(persp, flip, a, from, q, to) {
+			out.push(THREAT_OFFSET + i);
+		}
+	}
 }
 
 /// One net's parameters and accumulator stack
@@ -1770,6 +1840,7 @@ impl<const H: usize> Network<H> {
 
 		entry.accurate = true;
 		entry.slots = slots;
+		entry.threat_ok = false;
 	}
 
 	fn push(&mut self, delta: MoveDelta) {
@@ -1781,6 +1852,7 @@ impl<const H: usize> Network<H> {
 
 		let entry = &mut self.stack[self.index];
 		entry.accurate = false;
+		entry.threat_ok = false;
 		entry.delta = delta;
 	}
 
@@ -1795,11 +1867,87 @@ impl<const H: usize> Network<H> {
 		};
 
 		self.ensure_accurate(&params, board);
-
-		let acc = &self.stack[self.index].accumulator;
 		let stack: usize = (board.occupancies().popcount() - 2) / 4;
 
+		if THREATS {
+			self.ensure_threats(params, board);
+			let entry = &self.stack[self.index];
+			let mut sum = entry.accumulator;
+			for (out, t) in [(&mut sum.white, &entry.threat.white), (&mut sum.black, &entry.threat.black)] {
+				for (o, &v) in out.iter_mut().zip(t.iter()) {
+					*o = o.wrapping_add(v);
+				}
+			}
+			return forward::output(&sum, board.side_to_move(), &params, stack);
+		}
+
+		let acc = &self.stack[self.index].accumulator;
 		forward::output(acc, board.side_to_move(), &params, stack)
+	}
+
+	/// Brings the current ply's threat accumulator up to date: from the parent ply's when that one is up to date and
+	/// a perspective's mirroring didn't change (the pairs' difference), from zero otherwise.
+	fn ensure_threats(&mut self, params: &'static NNUEParams<H>, board: &Board) {
+		let index = self.index;
+		if self.stack[index].threat_ok {
+			return;
+		}
+		let list = ThreatList::of(board);
+		let flip = [
+			king_slot(Color::White, board.king_square(Color::White)).flip,
+			king_slot(Color::Black, board.king_square(Color::Black)).flip,
+		];
+		let (before, after) = self.stack.split_at_mut(index);
+		let entry = &mut after[0];
+		let parent = before.last().filter(|p| p.threat_ok);
+
+		// the pairs only in the parent (removed) and only here (added), both lists being sorted
+		let (mut gone, mut new) = (Vec::new(), Vec::new());
+		if let Some(p) = parent {
+			let (a, b) = (p.threats.as_slice(), list.as_slice());
+			let (mut i, mut j) = (0, 0);
+			while i < a.len() || j < b.len() {
+				if j == b.len() || (i < a.len() && a[i] < b[j]) {
+					gone.push(a[i]);
+					i += 1;
+				} else if i == a.len() || b[j] < a[i] {
+					new.push(b[j]);
+					j += 1;
+				} else {
+					i += 1;
+					j += 1;
+				}
+			}
+		}
+
+		let zero = [0i16; H];
+		let (mut add, mut sub) = (Vec::with_capacity(64), Vec::with_capacity(64));
+		for (p, persp) in [Color::White, Color::Black].into_iter().enumerate() {
+			add.clear();
+			sub.clear();
+			let out = match persp {
+				Color::White => &mut entry.threat.white,
+				Color::Black => &mut entry.threat.black,
+			};
+			match parent {
+				Some(par) if par.threat_flip[p] == flip[p] => {
+					threat_rows_of(new.iter().copied(), persp, flip[p], &mut add);
+					threat_rows_of(gone.iter().copied(), persp, flip[p], &mut sub);
+					let input = match persp {
+						Color::White => &par.threat.white,
+						Color::Black => &par.threat.black,
+					};
+					forward::replay_rows(input, out, params, &add, &sub);
+				}
+				_ => {
+					threat_rows_of(list.as_slice().iter().copied(), persp, flip[p], &mut add);
+					forward::replay_rows(&zero, out, params, &add, &sub);
+				}
+			}
+		}
+		entry.threats = list;
+		entry.threat_flip = flip;
+		entry.threat_ok = true;
 	}
 
 	/// `board` is the position at the current ply. If a king changed slot
@@ -2074,6 +2222,7 @@ impl Default for NNUE {
 }
 
 #[cfg(test)]
+#[cfg_attr(feature = "threats", allow(unused_imports, dead_code))]
 mod tests {
 	use super::{
 		Accumulator, BIG_PARAMS, DEFAULT_NET, KingSlot, MoveDelta, NNUE, NNUEParams, NetSize,
@@ -2125,7 +2274,82 @@ mod tests {
 			acc.white == fresh_acc.white && acc.black == fresh_acc.black,
 			"accumulator differs, {board}"
 		);
+		if super::THREATS {
+			let (t, ft) = (&net.stack[net.index].threat, &fresh.stack[0].threat);
+			assert!(t.white == ft.white && t.black == ft.black, "threat accumulator differs, {board}");
+		}
 		assert_eq!(incremental, refreshed, "{board}");
+	}
+
+	/// Random weights (threat builds have no embedded net to test with)
+	#[cfg(feature = "threats")]
+	fn random_params<const H: usize>(mut seed: u64) -> &'static NNUEParams<H> {
+		use std::alloc::{Layout, alloc_zeroed};
+		let p = unsafe { &mut *(alloc_zeroed(Layout::new::<NNUEParams<H>>()) as *mut NNUEParams<H>) };
+		for row in p.input_weights.iter_mut() {
+			for w in row.iter_mut() {
+				*w = (next(&mut seed) % 97) as i16 - 48;
+			}
+		}
+		for b in p.input_biases.iter_mut() {
+			*b = (next(&mut seed) % 200) as i16;
+		}
+		for stack in p.l1_weights.iter_mut() {
+			for n in stack.iter_mut() {
+				for w in n.iter_mut() {
+					*w = (next(&mut seed) % 21) as i8 - 10;
+				}
+			}
+		}
+		for stack in p.l2_weights.iter_mut() {
+			for n in stack.iter_mut() {
+				for w in n.iter_mut() {
+					*w = (next(&mut seed) % 21) as i8 - 10;
+				}
+			}
+		}
+		for stack in p.l3_weights.iter_mut() {
+			for w in stack.iter_mut() {
+				*w = (next(&mut seed) % 21) as i8 - 10;
+			}
+		}
+		p
+	}
+
+	#[cfg(feature = "threats")]
+	#[test]
+	fn threats_incremental_matches_refresh() {
+		let small = random_params::<{ super::SMALL_HIDDEN }>(7);
+		incremental_matches_refresh(|| Network::new(Some(small)));
+	}
+
+	/// The threat accumulator built from scratch is the sum of `nnue_threats::features`' rows (what the trainer sees)
+	#[cfg(feature = "threats")]
+	#[test]
+	fn threat_accumulator_is_the_feature_sum() {
+		const H: usize = super::SMALL_HIDDEN;
+		let params = random_params::<H>(11);
+		for fen in FENS {
+			let board = Board::parse_fen_string(fen).unwrap();
+			let mut net = Network::new(Some(params));
+			net.reset(&board);
+			net.evaluate(&board);
+			let pieces = super::piece_bitboards(&board);
+			for persp in [Color::White, Color::Black] {
+				let flip = king_slot(persp, board.king_square(persp)).flip;
+				let mut want = [0i16; H];
+				for i in crate::nnue_threats::features(&pieces, persp, flip) {
+					for (w, &x) in want.iter_mut().zip(params.input_weights[super::THREAT_OFFSET + i].iter()) {
+						*w = w.wrapping_add(x);
+					}
+				}
+				let got = match persp {
+					Color::White => net.stack[0].threat.white,
+					Color::Black => net.stack[0].threat.black,
+				};
+				assert!(got == want, "{fen} {persp:?}");
+			}
+		}
 	}
 
 	/// Random walks shaped like search: go down a few plies, back up some, evaluating along the way (not at every
@@ -2169,12 +2393,16 @@ mod tests {
 		);
 	}
 
+	#[cfg(not(feature = "threats"))]
+	#[cfg(not(feature = "threats"))]
 	#[test]
 	fn incremental_matches_refresh_big() {
 		assert!(try_init_embedded());
 		incremental_matches_refresh(|| Network::new(*BIG_PARAMS.read().unwrap()));
 	}
 
+	#[cfg(not(feature = "threats"))]
+	#[cfg(not(feature = "threats"))]
 	#[test]
 	fn incremental_matches_refresh_small() {
 		assert!(try_init_embedded());
@@ -2182,6 +2410,7 @@ mod tests {
 	}
 
 	/// A pinned NNUE uses its own net whatever the global choice is (datagen's big-vs-small games)
+	#[cfg(not(feature = "threats"))]
 	#[test]
 	fn forced_net_ignores_set_net() {
 		let _guard = NET_LOCK.lock().unwrap();
@@ -2234,6 +2463,7 @@ mod tests {
 
 	/// Mirrored inputs make the net blind to left vs right, so a position and its mirror image must evaluate the same,
 	/// with both nets.
+	#[cfg(not(feature = "threats"))]
 	#[test]
 	fn mirror_image_evaluates_the_same() {
 		let _lock = NET_LOCK.lock().unwrap();
@@ -2262,6 +2492,7 @@ mod tests {
 	}
 
 	/// `Net` really switches nets: the two give different evals for the same position.
+	#[cfg(not(feature = "threats"))]
 	#[test]
 	fn set_net_switches() {
 		let _lock = NET_LOCK.lock().unwrap();
@@ -2324,6 +2555,7 @@ mod tests {
 
 	/// The (possibly SIMD, zero-skipping) output matches a plain wide-integer version of the same maths over every
 	/// input, including positions where many inputs are 0 (few pieces) and none skipped.
+	#[cfg(not(feature = "threats"))]
 	#[test]
 	fn output_matches_reference() {
 		fn reference<const H: usize>(
@@ -2392,6 +2624,7 @@ mod tests {
 
 	/// The load-time rearranging of the l1 and l2 weights: every weight, read straight from the file's
 	/// [stack][neuron][input] bytes, lands where `l1_stack` and `l2_stack` say
+	#[cfg(not(feature = "threats"))]
 	#[test]
 	fn hidden_weights_rearranged() {
 		fn check<const H: usize>(bytes: &[u8], params: &NNUEParams<H>) {
