@@ -49,17 +49,15 @@ use crate::{
 
 pub const INPUT_SIZE: usize = 768;
 pub const KING_BUCKETS: usize = 4;
-/// Rows of input weights: one block of 768 per king bucket
-pub const INPUT_ROWS: usize = INPUT_SIZE * KING_BUCKETS + THREAT_ROWS;
+/// Rows of piece input weights (i16): one block of 768 per king bucket
+pub const INPUT_ROWS: usize = INPUT_SIZE * KING_BUCKETS;
 
-/// Threat inputs (Cargo feature `threats`, see `nnue_threats`): its 66,864 rows after the king buckets' 3072,
-/// perspective relative and mirrored like the piece features, not king bucketed. They live in their own accumulator
+/// Threat inputs (Cargo feature `threats`, see `nnue_threats`): its 66,864 rows after the king buckets' 3072, i8 like
+/// Stockfish's (half the bytes to stream per row; widened to i16 as they're added; the trainer clips them to 127), perspective relative and mirrored like the piece features, not king bucketed. They live in their own accumulator
 /// (`StackEntry::threat`), updated from the parent ply's pair list, and are added to the piece accumulator before
 /// the pairwise activation.
 pub const THREAT_ROWS: usize = if cfg!(feature = "threats") { crate::nnue_threats::THREAT_FEATURES } else { 0 };
 const THREATS: bool = THREAT_ROWS > 0;
-/// First threat row
-const THREAT_OFFSET: usize = INPUT_SIZE * KING_BUCKETS;
 #[cfg(all(feature = "threats", feature = "embed-nnue"))]
 compile_error!("threat nets aren't embedded: build with --no-default-features --features threats,... and load one with EvalFile");
 /// Layer stacks, picked by piece count
@@ -155,7 +153,8 @@ pub fn active_net() -> NetSize {
 // =====================================================================================================================
 
 /* `repr(C)` pins the field order/padding to match the raw file layout exactly
-(input weights and biases i16 x QA, then per stack: l1 weights i8 x QL1 and
+(piece input weights i16 x QA, threat input weights i8 x QA (none without
+`threats`), input biases i16 x QA, then per stack: l1 weights i8 x QL1 and
 biases i32 x L1_ONE, l2 and l3 weights i8 x QH and biases i32 x ONE, no gaps: every i8 block is a
 multiple of 4 bytes, so the i32s after it need no padding) - required for the
 straight byte copy in `params_from_bytes`. `align(64)` rounds the size up to a
@@ -169,6 +168,7 @@ input's 32 weights to the 32 sums at once. */
 #[repr(C, align(64))]
 pub struct NNUEParams<const H: usize> {
 	input_weights: [[i16; H]; INPUT_ROWS],
+	threat_weights: [[i8; H]; THREAT_ROWS],
 	input_biases: [i16; H],
 
 	l1_weights: [[[i8; H]; L1]; STACKS],
@@ -418,13 +418,19 @@ fn permute<const H: usize>(bytes: &[u8], boards: &[Board]) -> Result<(Vec<u8>, S
 		}
 	};
 	let mut out = bytes.to_vec();
-	let accumulator_rows = std::mem::offset_of!(NNUEParams<H>, input_weights);
-	for row in 0..=INPUT_ROWS {
-		// the input biases follow the last row of input weights directly, as one more row of H
-		let start = accumulator_rows + row * H * 2;
-		for n in 0..H {
-			let from = start + src(n) * 2;
-			out[start + n * 2..start + n * 2 + 2].copy_from_slice(&bytes[from..from + 2]);
+	// the accumulator's columns: (where the block starts, its rows of H, bytes per weight)
+	let blocks = [
+		(std::mem::offset_of!(NNUEParams<H>, input_weights), INPUT_ROWS, 2),
+		(std::mem::offset_of!(NNUEParams<H>, threat_weights), THREAT_ROWS, 1),
+		(std::mem::offset_of!(NNUEParams<H>, input_biases), 1, 2),
+	];
+	for (offset, rows, size) in blocks {
+		for row in 0..rows {
+			let start = offset + row * H * size;
+			for n in 0..H {
+				let from = start + src(n) * size;
+				out[start + n * size..start + (n + 1) * size].copy_from_slice(&bytes[from..from + size]);
+			}
 		}
 	}
 	let l1_rows = std::mem::offset_of!(NNUEParams<H>, l1_weights);
@@ -622,6 +628,28 @@ mod forward {
 		}
 	}
 
+	/// `out = input + added - removed` with threat rows (i8, widened to i16), in one pass over the half.
+	pub fn replay_threat_rows<const H: usize>(
+		input: &[i16; H],
+		out: &mut [i16; H],
+		params: &NNUEParams<H>,
+		add: &[usize],
+		sub: &[usize],
+	) {
+		let (input, out, w) = (input.as_ptr(), out.as_mut_ptr(), &params.threat_weights[..]);
+		// SAFETY: `input` is a shared borrow and `out` an exclusive one, so they don't overlap
+		unsafe {
+			#[cfg(target_feature = "avx512bw")]
+			avx512::threat_rows::<H>(input, out, w, add, sub);
+			#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
+			avx2::threat_rows::<H>(input, out, w, add, sub);
+			#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+			simd128::threat_rows::<H>(input, out, w, add, sub);
+			#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
+			scalar::threat_rows::<H>(input, out, w, add, sub);
+		}
+	}
+
 	// ---- fused updates: `out = input + added - removed`, in one pass over the accumulator ----
 
 	/// Quiet moves and quiet promotions: one feature added, one removed
@@ -803,6 +831,26 @@ mod forward {
 			}
 		}
 
+		/// `out = input + sum(added rows) - sum(removed rows)`, i8 rows
+		pub unsafe fn threat_rows<const H: usize>(
+			input: *const i16,
+			out: *mut i16,
+			w: &[[i8; H]],
+			add: &[usize],
+			sub: &[usize],
+		) {
+			for i in 0..H {
+				let mut v = unsafe { *input.add(i) };
+				for &a in add {
+					v = v.wrapping_add(w[a][i] as i16);
+				}
+				for &s in sub {
+					v = v.wrapping_sub(w[s][i] as i16);
+				}
+				unsafe { *out.add(i) = v };
+			}
+		}
+
 		// Fused updates. Wrapping math like the SIMD versions: an intermediate sum may overflow i16,
 		// the final value is still right.
 		pub fn add_sub<const H: usize>(
@@ -936,6 +984,28 @@ mod forward {
 					}
 					store(out1.add(i), v);
 					store(out2.add(i), v);
+				}
+			}
+		}
+
+		/// `out = input + sum(added rows) - sum(removed rows)`, i8 rows widened to i16, 8 lanes at a time
+		pub unsafe fn threat_rows<const H: usize>(
+			input: *const i16,
+			out: *mut i16,
+			w: &[[i8; H]],
+			add: &[usize],
+			sub: &[usize],
+		) {
+			unsafe {
+				for i in (0..H).step_by(8) {
+					let mut v = load(input.add(i));
+					for &a in add {
+						v = i16x8_add(v, i16x8_load_extend_i8x8(w[a].as_ptr().add(i)));
+					}
+					for &s in sub {
+						v = i16x8_sub(v, i16x8_load_extend_i8x8(w[s].as_ptr().add(i)));
+					}
+					store(out.add(i), v);
 				}
 			}
 		}
@@ -1107,6 +1177,30 @@ mod forward {
 					}
 					_mm256_storeu_si256(out1.add(i) as *mut __m256i, v);
 					_mm256_storeu_si256(out2.add(i) as *mut __m256i, v);
+				}
+			}
+		}
+
+		/// `out = input + sum(added rows) - sum(removed rows)`, i8 rows widened to i16, 16 lanes at a time
+		#[target_feature(enable = "avx2")]
+		pub unsafe fn threat_rows<const H: usize>(
+			input: *const i16,
+			out: *mut i16,
+			w: &[[i8; H]],
+			add: &[usize],
+			sub: &[usize],
+		) {
+			unsafe {
+				let row = |r: &[i8; H], i: usize| _mm256_cvtepi8_epi16(_mm_loadu_si128(r.as_ptr().add(i) as *const __m128i));
+				for i in (0..H).step_by(16) {
+					let mut v = _mm256_loadu_si256(input.add(i) as *const __m256i);
+					for &a in add {
+						v = _mm256_add_epi16(v, row(&w[a], i));
+					}
+					for &s in sub {
+						v = _mm256_sub_epi16(v, row(&w[s], i));
+					}
+					_mm256_storeu_si256(out.add(i) as *mut __m256i, v);
 				}
 			}
 		}
@@ -1426,6 +1520,31 @@ mod forward {
 					}
 					store(out1.add(i), v);
 					store(out2.add(i), v);
+				}
+			}
+		}
+
+		/// `out = input + sum(added rows) - sum(removed rows)`, i8 rows widened to i16, 32 lanes at a time
+		#[target_feature(enable = "avx512bw")]
+		pub unsafe fn threat_rows<const H: usize>(
+			input: *const i16,
+			out: *mut i16,
+			w: &[[i8; H]],
+			add: &[usize],
+			sub: &[usize],
+		) {
+			unsafe {
+				let row =
+					|r: &[i8; H], i: usize| _mm512_cvtepi8_epi16(_mm256_loadu_si256(r.as_ptr().add(i) as *const __m256i));
+				for i in (0..H).step_by(LANES) {
+					let mut v = load(input.add(i));
+					for &a in add {
+						v = _mm512_add_epi16(v, row(&w[a], i));
+					}
+					for &s in sub {
+						v = _mm512_sub_epi16(v, row(&w[s], i));
+					}
+					store(out.add(i), v);
 				}
 			}
 		}
@@ -1785,13 +1904,13 @@ fn piece_bitboards(board: &Board) -> [[Bitboard; 6]; 2] {
 	out
 }
 
-/// Input rows of the threat pairs, for one perspective, written to the front of `out`; returns how many
+/// Rows (of `threat_weights`) of the threat pairs, for one perspective, written to the front of `out`; returns how many
 fn threat_rows_of(keys: &[u32], persp: Color, flip: bool, out: &mut [usize]) -> usize {
 	let mut n = 0;
 	for &key in keys {
 		let (a, from, q, to) = crate::nnue_threats::unpack(key);
 		if let Some(i) = crate::nnue_threats::feature(persp, flip, a, from, q, to) {
-			out[n] = THREAT_OFFSET + i;
+			out[n] = i;
 			n += 1;
 		}
 	}
@@ -1981,11 +2100,11 @@ impl<const H: usize> Network<H> {
 						Color::White => &b.threat.white,
 						Color::Black => &b.threat.black,
 					};
-					forward::replay_rows(input, out, params, &scratch.add[..na], &scratch.sub[..ns]);
+					forward::replay_threat_rows(input, out, params, &scratch.add[..na], &scratch.sub[..ns]);
 				}
 				_ => {
 					let na = threat_rows_of(list.as_slice(), persp, flip[p], &mut scratch.add);
-					forward::replay_rows(&zero, out, params, &scratch.add[..na], &[]);
+					forward::replay_threat_rows(&zero, out, params, &scratch.add[..na], &[]);
 				}
 			}
 		}
@@ -2343,6 +2462,11 @@ mod tests {
 				*w = (next(&mut seed) % 97) as i16 - 48;
 			}
 		}
+		for row in p.threat_weights.iter_mut() {
+			for w in row.iter_mut() {
+				*w = (next(&mut seed) % 97) as i8 - 48;
+			}
+		}
 		for b in p.input_biases.iter_mut() {
 			*b = (next(&mut seed) % 200) as i16;
 		}
@@ -2391,8 +2515,8 @@ mod tests {
 				let flip = king_slot(persp, board.king_square(persp)).flip;
 				let mut want = [0i16; H];
 				for i in crate::nnue_threats::features(&pieces, persp, flip) {
-					for (w, &x) in want.iter_mut().zip(params.input_weights[super::THREAT_OFFSET + i].iter()) {
-						*w = w.wrapping_add(x);
+					for (w, &x) in want.iter_mut().zip(params.threat_weights[i].iter()) {
+						*w = w.wrapping_add(x as i16);
 					}
 				}
 				let got = match persp {
