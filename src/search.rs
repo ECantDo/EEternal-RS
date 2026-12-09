@@ -663,6 +663,10 @@ fn search<Node: NodeType>(
 				lmr_reductions -= params::LMR_TT_PV;
 			}
 
+			if cut_node {
+				lmr_reductions += params::LMR_CUT_NODE;
+			}
+
 			lmr_reductions /= 1024;
 			lmr_reductions = lmr_reductions.clamp(0, depth - 1);
 		}
