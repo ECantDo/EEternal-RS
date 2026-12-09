@@ -368,13 +368,13 @@ fn search<Node: NodeType>(
 	}
 
 	let in_check: bool = search_data.board.in_check();
+	let correction: i32 = search_data.correction();
 
 	let static_eval = if in_check {
 		-Score::INF
 	} else {
 		let raw_eval = search_data.evaluate();
 		// /32 failed SPRT (-33 with the fail-low fix), /64 passed
-		let correction: i32 = search_data.correction();
 		(raw_eval + correction).clamp(-Score::TB_WIN_IN_MAX + 1, Score::TB_WIN_IN_MAX - 1)
 	};
 
@@ -666,6 +666,9 @@ fn search<Node: NodeType>(
 			if cut_node {
 				lmr_reductions += params::LMR_CUT_NODE;
 			}
+
+			lmr_reductions -=
+				(correction.abs() * params::LMR_CORRECTION_MULT).min(params::LMR_CORRECTION_MAX);
 
 			lmr_reductions /= 1024;
 			lmr_reductions = lmr_reductions.clamp(0, depth - 1);
