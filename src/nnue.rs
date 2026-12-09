@@ -7,7 +7,8 @@
 //
 // Two nets, the Stockfish way: a big one and a small one, both baked into the
 // binary, same topology apart from the hidden size:
-//   (768x4hm -> H)x2 -> 8, SCReLU, H = 1024 (big) or 512 (small)
+//   (768x4hm -> H)x2, CReLU + pairwise -> (H -> 16 -> 32 -> 1)x8, SCReLU,
+//   H = 1024 (big) or 512 (small)
 // The big one is stronger per node; the small one is about 1.4x as fast, which
 // should be the better trade without AVX2 (the scalar path), so that's the
 // default there. UCI option `Net` (big | small) overrides it.
@@ -21,7 +22,14 @@
 // that's the one "can't update, must refresh" case: `ensure_accurate` refreshes
 // from the board instead of replaying.
 //
-// Output: 8 buckets by piece count, `(pieces - 2) / 4`.
+// Output: each perspective's accumulator is clamped to 0..QA and its first half
+// multiplied by its second half (pairwise), giving H/2 values per side, stm's
+// first. Those H values feed one of 8 layer stacks (H -> 16 -> 32 -> 1), picked
+// by piece count, `(pieces - 2) / 4`. Layer 1's 16 outputs reach layer 2 twice
+// (dual activation): squared-clamped, then clamped, so layer 2 takes 32. Everything after the accumulator is ints:
+// layer 1's inputs are bytes 0..127 (127 = 1.0) and its weights i8 x QL1, the
+// hidden activations 0..ONE, and layer 2 and 3's weights i8 x QH. See
+// `forward::output`.
 
 use std::alloc::{Layout, alloc_zeroed, handle_alloc_error};
 use std::sync::RwLock;
@@ -41,16 +49,40 @@ use crate::{
 
 pub const INPUT_SIZE: usize = 768;
 pub const KING_BUCKETS: usize = 4;
-/// Rows of input weights: one block of 768 per king bucket
+/// Rows of piece input weights (i16): one block of 768 per king bucket
 pub const INPUT_ROWS: usize = INPUT_SIZE * KING_BUCKETS;
-pub const OUTPUT_BUCKETS: usize = 8;
+
+/// Threat inputs (Cargo feature `threats`, see `nnue_threats`): its 66,864 rows after the king buckets' 3072, i8 like
+/// Stockfish's (half the bytes to stream per row; widened to i16 as they're added; the trainer clips them to 127), perspective relative and mirrored like the piece features, not king bucketed. They live in their own accumulator
+/// (`StackEntry::threat`), updated from the parent ply's pair list, and are added to the piece accumulator before
+/// the pairwise activation.
+pub const THREAT_ROWS: usize = if cfg!(feature = "threats") { crate::nnue_threats::THREAT_FEATURES } else { 0 };
+const THREATS: bool = THREAT_ROWS > 0;
+#[cfg(all(feature = "threats", feature = "embed-nnue"))]
+compile_error!("threat nets aren't embedded: build with --no-default-features --features threats,... and load one with EvalFile");
+/// Layer stacks, picked by piece count
+pub const STACKS: usize = 8;
+pub const L1: usize = 16;
+pub const L2: usize = 32;
+/// Layer 2's inputs: dual activation, each layer 1 output squared-clamped (SCReLU) and clamped (CReLU), in that order
+pub const L2_IN: usize = 2 * L1;
+
 pub const BIG_HIDDEN: usize = 1024;
 pub const SMALL_HIDDEN: usize = 512;
-pub const QA: i32 = 255; // don't go above 255 (i16 squared must stay < 32768 headroom-safe)
-pub const QB: i32 = 64;
+pub const QA: i32 = 255; // pairwise: 255 * 255 >> 9 = 127, the top activation
+/// Layer 1's weight scale (i8): its weights are small, so the trainer clips them to +-0.99, and 0.99 * 128 = 127
+pub const QL1: i32 = 128;
+/// Layer 1's sum for 1.0: inputs are 0..127, weights x QL1
+const L1_ONE: i32 = 127 * QL1;
+/// Layers 2 and 3's weight scale (i8): the trainer clips them to +-1.98, and 1.98 * 64 = 127
+pub const QH: i32 = 64;
+/// 1.0 for the hidden activations and for layer 2 and 3's sums and biases
+const ONE: i32 = 127 * QH;
+/// Output x SCALE = centipawns. Must match the trainer's SCALE (400, like master's nets)
 pub const SCALE: i32 = 400;
 
-const _: () = assert!(BIG_HIDDEN % 16 == 0 && SMALL_HIDDEN % 16 == 0);
+// pairwise works on 32 values per side at a time, so each half must be a multiple of 32
+const _: () = assert!(BIG_HIDDEN % 64 == 0 && SMALL_HIDDEN % 64 == 0);
 
 /// King bucket by the king's square seen from its own side (black's is `sq ^ 56`), files mirrored to a-d (so g1
 /// counts as b1). Rank 1 corner / center, rank 2, then everything further up. Must match the trainer's KING_BUCKETS_4.
@@ -121,35 +153,80 @@ pub fn active_net() -> NetSize {
 // =====================================================================================================================
 
 /* `repr(C)` pins the field order/padding to match the raw file layout exactly
-(inputWeights, then inputBiases, then outputWeights, then outputBias, all
-i16, no gaps) - required for the straight byte copy in `params_from_bytes`.
-`align(64)` rounds the size up to a multiple of 64, which bullet's padding of
-the saved file matches. The output weights are [bucket][perspective][hidden]:
-the same bytes as the file's [bucket][2 * hidden] rows (stm half first). */
+(piece input weights i16 x QA, threat input weights i8 x QA (none without
+`threats`), input biases i16 x QA, then per stack: l1 weights i8 x QL1 and
+biases i32 x L1_ONE, l2 and l3 weights i8 x QH and biases i32 x ONE, no gaps: every i8 block is a
+multiple of 4 bytes, so the i32s after it need no padding) - required for the
+straight byte copy in `params_from_bytes`. `align(64)` rounds the size up to a
+multiple of 64, which bullet's padding of the saved file matches.
+
+The file has each stack's l1 and l2 weights as [neuron][input]; `params_from_bytes`
+rearranges both in place. l1 to [input / 4][neuron][4] (see `l1_stack`), the
+layout the sparse layer 1 wants: the weights for 4 inputs and all 16 neurons are
+64 bytes in a row. l2 to [input][neuron] (see `l2_stack`), so layer 2 adds each
+input's 32 weights to the 32 sums at once. */
 #[repr(C, align(64))]
 pub struct NNUEParams<const H: usize> {
 	input_weights: [[i16; H]; INPUT_ROWS],
+	threat_weights: [[i8; H]; THREAT_ROWS],
 	input_biases: [i16; H],
-	output_weights: [[[i16; H]; 2]; OUTPUT_BUCKETS],
-	output_bias: [i16; OUTPUT_BUCKETS],
+
+	l1_weights: [[[i8; H]; L1]; STACKS],
+	l1_biases: [[i32; L1]; STACKS],
+
+	l2_weights: [[[i8; L2_IN]; L2]; STACKS],
+	l2_biases: [[i32; L2]; STACKS],
+
+	l3_weights: [[i8; L2]; STACKS],
+	l3_biases: [i32; STACKS],
+}
+
+impl<const H: usize> NNUEParams<H> {
+	/// Stack `stack`'s l1 weights as one flat run of H * 16 bytes, grouped: the weight from input `i` to neuron `j`
+	/// is at `(i / 4) * 64 + j * 4 + i % 4`.
+	fn l1_stack(&self, stack: usize) -> &[i8] {
+		self.l1_weights[stack].as_flattened()
+	}
+
+	/// Stack `stack`'s l2 weights as one flat run of 32 * 32 bytes, transposed: the weight from input `j` to neuron
+	/// `k` is at `j * 32 + k`.
+	fn l2_stack(&self, stack: usize) -> &[i8] {
+		self.l2_weights[stack].as_flattened()
+	}
+
+	/// File order ([neuron][input]) to the orders `l1_stack` and `l2_stack` describe, once at load
+	fn arrange_hidden_weights(&mut self) {
+		for stack in &mut self.l1_weights {
+			let file = *stack;
+			let grouped = stack.as_flattened_mut();
+			for (j, row) in file.iter().enumerate() {
+				for (i, &w) in row.iter().enumerate() {
+					grouped[(i / 4) * (L1 * 4) + j * 4 + i % 4] = w;
+				}
+			}
+		}
+		for stack in &mut self.l2_weights {
+			let file = *stack;
+			let transposed = stack.as_flattened_mut();
+			for (k, row) in file.iter().enumerate() {
+				for (j, &w) in row.iter().enumerate() {
+					transposed[j * L2 + k] = w;
+				}
+			}
+		}
+	}
 }
 
 /// Place the trained networks at these paths (relative to this file); the
 /// `embed-nnue` feature (on by default) bakes them into the binary.
 /// EEternalRS_Datagen/net_check.sh finds them by the `-<hidden>x2` in the name.
 ///
-/// They are used straight from the binary, not copied to the heap: every process
-/// running the same file then shares one copy in memory (and in L3), which is
-/// what counts with many engines at once (datagen).
-// SAFETY: `NNUEParams` is `#[repr(C)]` and made up entirely of `i16` arrays, so any bytes are a valid value;
-// `transmute` checks the file's size at compile time and the static has the type's alignment. Little-endian only,
-// like the files.
+/// Multilayer nets are rearranged at load, so each process copies them to the heap (unlike master's single-layer
+/// nets, which are used straight from the binary).
 #[cfg(feature = "embed-nnue")]
-static BIG_EMBEDDED: NNUEParams<BIG_HIDDEN> =
-	unsafe { std::mem::transmute(*include_bytes!("nnue/768x4hm-1024x2-1-ob8.bin")) };
+const BIG_BYTES: &[u8] = include_bytes!("nnue/768x4hm-1024x2-16-32-1-s8.bin");
 #[cfg(feature = "embed-nnue")]
-static SMALL_EMBEDDED: NNUEParams<SMALL_HIDDEN> =
-	unsafe { std::mem::transmute(*include_bytes!("nnue/768x4hm-512x2-1-ob8.bin")) };
+const SMALL_BYTES: &[u8] = include_bytes!("nnue/768x4hm-512x2-16-32-1-s8.bin");
 
 static BIG_PARAMS: RwLock<Option<&'static NNUEParams<BIG_HIDDEN>>> = RwLock::new(None);
 static SMALL_PARAMS: RwLock<Option<&'static NNUEParams<SMALL_HIDDEN>>> = RwLock::new(None);
@@ -167,18 +244,20 @@ fn params_from_bytes<const H: usize>(bytes: &[u8]) -> Result<&'static NNUEParams
 		));
 	}
 
-	// SAFETY: `NNUEParams` is `#[repr(C)]` and made up entirely of `i16`
+	// SAFETY: `NNUEParams` is `#[repr(C)]` and made up entirely of integer
 	// arrays (no niches), so zeroed memory is a valid value and overwriting it
 	// with exactly `size_of::<NNUEParams>()` bytes is well-defined.
-	unsafe {
+	let mut params = unsafe {
 		let layout = Layout::new::<NNUEParams<H>>();
 		let ptr = alloc_zeroed(layout) as *mut NNUEParams<H>;
 		if ptr.is_null() {
 			handle_alloc_error(layout);
 		}
 		std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, expected_len);
-		Ok(&*ptr)
-	}
+		Box::from_raw(ptr)
+	};
+	params.arrange_hidden_weights();
+	Ok(Box::leak(params))
 }
 
 /// Whether the net searches will use is loaded. Individual `NNUE` instances
@@ -197,8 +276,9 @@ pub fn is_loaded() -> bool {
 pub fn try_init_embedded() -> bool {
 	#[cfg(feature = "embed-nnue")]
 	{
-		*BIG_PARAMS.write().unwrap() = Some(&BIG_EMBEDDED);
-		*SMALL_PARAMS.write().unwrap() = Some(&SMALL_EMBEDDED);
+		// Multilayer nets are rearranged at load (`arrange_hidden_weights`), so they're copied, not used in place
+		load_unless_same(&BIG_PARAMS, &BIG_LOADED, BIG_BYTES).expect("embedded big net");
+		load_unless_same(&SMALL_PARAMS, &SMALL_LOADED, SMALL_BYTES).expect("embedded small net");
 		true
 	}
 	#[cfg(not(feature = "embed-nnue"))]
@@ -216,32 +296,36 @@ pub fn try_init_embedded() -> bool {
 /// of memory).
 fn load_unless_same<const H: usize>(
 	slot: &RwLock<Option<&'static NNUEParams<H>>>,
+	loaded: &RwLock<u64>,
 	bytes: &[u8],
 ) -> Result<(), String> {
-	if let Some(current) = *slot.read().unwrap() {
-		// SAFETY: `NNUEParams` is `#[repr(C)]` plain `i16` arrays, so its memory is exactly its file bytes
-		let current_bytes = unsafe {
-			std::slice::from_raw_parts(
-				(current as *const NNUEParams<H>).cast::<u8>(),
-				size_of::<NNUEParams<H>>(),
-			)
-		};
-		if current_bytes == bytes {
-			return Ok(());
-		}
+	// The params in memory are rearranged (`arrange_hidden_weights`), so compare the file bytes' hash instead
+	let hash = {
+		use std::hash::{Hash, Hasher};
+		let mut h = std::collections::hash_map::DefaultHasher::new();
+		bytes.hash(&mut h);
+		h.finish()
+	};
+	if slot.read().unwrap().is_some() && *loaded.read().unwrap() == hash {
+		return Ok(());
 	}
 	*slot.write().unwrap() = Some(params_from_bytes(bytes)?);
+	*loaded.write().unwrap() = hash;
 	Ok(())
 }
+
+/// Hash of the file bytes each slot's net was loaded from (see `load_unless_same`)
+static BIG_LOADED: RwLock<u64> = RwLock::new(0);
+static SMALL_LOADED: RwLock<u64> = RwLock::new(0);
 
 pub fn init_from_file(path: &str) -> Result<NetSize, String> {
 	let bytes =
 		std::fs::read(path).map_err(|e| format!("Failed to open NNUE file '{path}': {e}"))?;
 	let net = if bytes.len() == size_of::<NNUEParams<BIG_HIDDEN>>() {
-		load_unless_same(&BIG_PARAMS, &bytes)?;
+		load_unless_same(&BIG_PARAMS, &BIG_LOADED, &bytes)?;
 		NetSize::Big
 	} else if bytes.len() == size_of::<NNUEParams<SMALL_HIDDEN>>() {
-		load_unless_same(&SMALL_PARAMS, &bytes)?;
+		load_unless_same(&SMALL_PARAMS, &SMALL_LOADED, &bytes)?;
 		NetSize::Small
 	} else {
 		return Err(format!(
@@ -253,6 +337,132 @@ pub fn init_from_file(path: &str) -> Result<NetSize, String> {
 	};
 	set_net(net);
 	Ok(net)
+}
+
+// =====================================================================================================================
+// Neuron permutation (offline, for the sparse layer 1)
+// =====================================================================================================================
+
+/// The UCI `permute <in.bin> <out.bin> <fens.txt>` command: reorders a net file's accumulator neurons so the rarely
+/// active ones sit together, which makes layer 1's all-zero groups of 4 (the ones it skips) more common. Run it on a
+/// trained net before embedding it; `fens.txt` is a sample of positions to count activity on, one FEN per line (from
+/// bullet's `viri_sample_fens`). The eval doesn't change: that's checked before the file is written. Returns a summary.
+pub fn permute_file(input: &str, output: &str, fens_path: &str) -> Result<String, String> {
+	let bytes = std::fs::read(input).map_err(|e| format!("can't read '{input}': {e}"))?;
+	let fens = std::fs::read_to_string(fens_path).map_err(|e| format!("can't read '{fens_path}': {e}"))?;
+	let boards = fens
+		.lines()
+		.map(str::trim)
+		.filter(|l| !l.is_empty())
+		.map(|fen| Board::parse_fen_string(fen).map_err(|e| format!("bad FEN '{fen}': {e}")))
+		.collect::<Result<Vec<_>, _>>()?;
+	if boards.is_empty() {
+		return Err(format!("no positions in '{fens_path}'"));
+	}
+
+	let (permuted, summary) = if bytes.len() == size_of::<NNUEParams<BIG_HIDDEN>>() {
+		permute::<BIG_HIDDEN>(&bytes, &boards)?
+	} else if bytes.len() == size_of::<NNUEParams<SMALL_HIDDEN>>() {
+		permute::<SMALL_HIDDEN>(&bytes, &boards)?
+	} else {
+		return Err(format!("'{input}' is {} bytes, not a big or small net", bytes.len()));
+	};
+	std::fs::write(output, permuted).map_err(|e| format!("can't write '{output}': {e}"))?;
+	Ok(summary)
+}
+
+/// Neuron pair `i` (accumulator values `i` and `i + H/2`) gives a non-zero pairwise input
+fn pair_active<const H: usize>(side: &[i16; H], i: usize) -> bool {
+	let a = (side[i] as i32).clamp(0, QA);
+	let b = (side[i + H / 2] as i32).clamp(0, QA);
+	(a * b + 256) >> 9 > 0
+}
+
+/// Pairs sorted from most to least often active, applied to a copy of the file. Pair `i` is accumulator neurons `i` and
+/// `i + H/2`, and also layer 1's inputs `i` (stm) and `H/2 + i` (the other side), so moving a pair moves an input
+/// weight and bias column in each half and a layer 1 input in each half, all the same way.
+fn permute<const H: usize>(bytes: &[u8], boards: &[Board]) -> Result<(Vec<u8>, String), String> {
+	let params = params_from_bytes::<H>(bytes)?;
+	let mut net = Network::new(Some(params));
+
+	let mut counts = vec![0u64; H / 2];
+	for board in boards {
+		let acc = net.pairwise_input(board);
+		for side in [&acc.white, &acc.black] {
+			for (i, count) in counts.iter_mut().enumerate() {
+				*count += pair_active(side, i) as u64;
+			}
+		}
+	}
+	let mut order: Vec<usize> = (0..H / 2).collect();
+	order.sort_by_key(|&i| std::cmp::Reverse(counts[i]));
+
+	// How many groups of 4 layer 1 has to run, before and after
+	let (mut before, mut after) = (0u64, 0u64);
+	for board in boards {
+		let acc = net.pairwise_input(board);
+		for side in [&acc.white, &acc.black] {
+			for g in 0..H / 8 {
+				before += (4 * g..4 * g + 4).any(|i| pair_active(side, i)) as u64;
+				after += (4 * g..4 * g + 4).any(|i| pair_active(side, order[i])) as u64;
+			}
+		}
+	}
+
+	// New position n takes old position src(n), within each half
+	let src = |n: usize| {
+		if n < H / 2 {
+			order[n]
+		} else {
+			H / 2 + order[n - H / 2]
+		}
+	};
+	let mut out = bytes.to_vec();
+	// the accumulator's columns: (where the block starts, its rows of H, bytes per weight)
+	let blocks = [
+		(std::mem::offset_of!(NNUEParams<H>, input_weights), INPUT_ROWS, 2),
+		(std::mem::offset_of!(NNUEParams<H>, threat_weights), THREAT_ROWS, 1),
+		(std::mem::offset_of!(NNUEParams<H>, input_biases), 1, 2),
+	];
+	for (offset, rows, size) in blocks {
+		for row in 0..rows {
+			let start = offset + row * H * size;
+			for n in 0..H {
+				let from = start + src(n) * size;
+				out[start + n * size..start + (n + 1) * size].copy_from_slice(&bytes[from..from + size]);
+			}
+		}
+	}
+	let l1_rows = std::mem::offset_of!(NNUEParams<H>, l1_weights);
+	for row in 0..STACKS * L1 {
+		let start = l1_rows + row * H;
+		for n in 0..H {
+			out[start + n] = bytes[start + src(n)];
+		}
+	}
+
+	// The same net, so the same evals
+	let mut permuted = Network::new(Some(params_from_bytes::<H>(&out)?));
+	for (n, board) in boards.iter().enumerate() {
+		net.reset(board);
+		permuted.reset(board);
+		if net.evaluate(board) != permuted.evaluate(board) {
+			return Err(format!("the permuted net evaluates position {} differently, nothing written", n + 1));
+		}
+	}
+
+	let groups = (boards.len() * 2 * H / 8) as f64;
+	let active = counts.iter().sum::<u64>() as f64 / (boards.len() * 2 * H / 2) as f64;
+	Ok((
+		out,
+		format!(
+			"{} positions: {:.1}% of layer 1's inputs non-zero; groups of 4 to run {:.1}% -> {:.1}%; evals unchanged",
+			boards.len(),
+			100.0 * active,
+			100.0 * before as f64 / groups,
+			100.0 * after as f64 / groups
+		),
+	))
 }
 
 // =====================================================================================================================
@@ -328,7 +538,9 @@ fn king_slots(board: &Board) -> [KingSlot; 2] {
 /// or a `.cargo/config.toml` `[build] rustflags`) to turn this on; otherwise
 /// you silently get the scalar path even on an AVX2 machine.
 mod forward {
-	use super::{Accumulator, KingSlot, NNUEParams, feature_index};
+	use super::{
+		Accumulator, KingSlot, L1_ONE, L2, L2_IN, NNUEParams, ONE, QH, SCALE, feature_index,
+	};
 	use crate::types::{color::Color, piece::Piece, square::Square};
 
 	/// The input row for white's perspective and for black's (colours swapped and
@@ -413,6 +625,28 @@ mod forward {
 			simd128::rows::<H>(input.as_ptr(), out, out, params, add, sub);
 			#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
 			scalar::rows::<H>(input.as_ptr(), out, out, params, add, sub);
+		}
+	}
+
+	/// `out = input + added - removed` with threat rows (i8, widened to i16), in one pass over the half.
+	pub fn replay_threat_rows<const H: usize>(
+		input: &[i16; H],
+		out: &mut [i16; H],
+		params: &NNUEParams<H>,
+		add: &[usize],
+		sub: &[usize],
+	) {
+		let (input, out, w) = (input.as_ptr(), out.as_mut_ptr(), &params.threat_weights[..]);
+		// SAFETY: `input` is a shared borrow and `out` an exclusive one, so they don't overlap
+		unsafe {
+			#[cfg(target_feature = "avx512bw")]
+			avx512::threat_rows::<H>(input, out, w, add, sub);
+			#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
+			avx2::threat_rows::<H>(input, out, w, add, sub);
+			#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+			simd128::threat_rows::<H>(input, out, w, add, sub);
+			#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
+			scalar::threat_rows::<H>(input, out, w, add, sub);
 		}
 	}
 
@@ -502,36 +736,75 @@ mod forward {
 		scalar::add2_sub2(out, input, params, add1, add2, sub1, sub2);
 	}
 
+	/// The eval for `stm` in centipawns: CReLU + pairwise on both halves, then layer stack `stack`. AVX2 and the
+	/// scalar path each do pairwise and layer 1 their own way, with the same integer maths, so they agree exactly.
 	pub fn output<const H: usize>(
 		acc: &Accumulator<H>,
 		stm: Color,
 		params: &NNUEParams<H>,
-		bucket: usize,
+		stack: usize,
 	) -> i32 {
-		#[cfg(target_feature = "avx512bw")]
-		unsafe {
-			avx512::output(acc, stm, params, bucket)
+		let (us, them) = match stm {
+			Color::White => (&acc.white, &acc.black),
+			Color::Black => (&acc.black, &acc.white),
+		};
+
+		// 0..127 each: x[i] = (clamp(side[i]) * clamp(side[i + H/2]) + 256) >> 9 (rounded), stm's H/2 first
+		let mut x = [0u8; H];
+		let (x_us, x_them) = x.split_at_mut(H / 2);
+
+		#[cfg(target_feature = "avx2")]
+		let l1 = unsafe {
+			avx2::pairwise(us, x_us);
+			avx2::pairwise(them, x_them);
+			avx2::layer1(&x, params.l1_stack(stack), &params.l1_biases[stack])
+		};
+		#[cfg(not(target_feature = "avx2"))]
+		let l1 = {
+			scalar::pairwise(us, x_us);
+			scalar::pairwise(them, x_them);
+			scalar::layer1(&x, params.l1_stack(stack), &params.l1_biases[stack])
+		};
+
+		// Layers 2 and 3 are small (16 x 32 and 32 x 1), plain ints on both paths. Their inputs keep more precision
+		// than layer 1's bytes: activations in units of ONE (0..8128), so a weighted sum is in units of ONE * QH
+		// and dividing by QH brings it back to ONE, where the biases are.
+		// Written as whole-array steps so they vectorize: layer 2 adds each input times its 32 weights to all 32
+		// sums (the weights are stored input-major for this, see `NNUEParams::l2_stack`).
+		// Dual activation: SCReLU of each layer 1 output, then its CReLU (in units of ONE: L1_ONE is 2 * ONE)
+		let mut h1 = [0i32; L2_IN];
+		for (j, &sum) in l1.iter().enumerate() {
+			h1[j] = screlu(sum, L1_ONE);
+			h1[L2_IN / 2 + j] = sum.clamp(0, L1_ONE) / (L1_ONE / ONE);
 		}
-		#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
-		unsafe {
-			avx2::output(acc, stm, params, bucket)
+		let mut sums = [0i32; L2];
+		for (&h, weights) in h1.iter().zip(params.l2_stack(stack).chunks_exact(L2)) {
+			for (sum, &w) in sums.iter_mut().zip(weights) {
+				*sum += h * w as i32;
+			}
 		}
-		#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-		{
-			simd128::output(acc, stm, params, bucket)
+		let mut h2 = [0i32; L2];
+		for ((h, &sum), &bias) in h2.iter_mut().zip(&sums).zip(&params.l2_biases[stack]) {
+			*h = screlu(bias + sum / QH, ONE);
 		}
-		#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
-		{
-			scalar::output(acc, stm, params, bucket)
-		}
+
+		let sum: i32 = h2.iter().zip(&params.l3_weights[stack]).map(|(&h, &w)| h * w as i32).sum();
+		(params.l3_biases[stack] + sum / QH) * SCALE / ONE
+	}
+
+	/// SCReLU on a layer sum in units of `one` (L1_ONE or ONE): clamp to 0..1 and square, in units of ONE (0..8128)
+	fn screlu(sum: i32, one: i32) -> i32 {
+		let c = sum.clamp(0, one);
+		c * c / (one * one / ONE) // L1_ONE: 16256² / 32512 = 8128, still well inside an i32
 	}
 
 	// ---- scalar fallback: portable, relies on LLVM auto-vectorization ----
-	#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
+	// Multilayer: wasm uses this module's pairwise + layer 1 (its row updates come from the simd128 module)
+	#[cfg(not(target_feature = "avx2"))]
+	#[cfg_attr(target_feature = "simd128", allow(dead_code))]
 	mod scalar {
 		use super::{Accumulator, NNUEParams};
-		use crate::nnue::{QA, QB, SCALE};
-		use crate::types::color::Color;
+		use crate::nnue::{L1, QA};
 
 		/// `out1[i] = out2[i] = input[i] + sum(added rows) - sum(removed rows)`; `input` may be `out1` (in place).
 		pub unsafe fn rows<const H: usize>(
@@ -555,6 +828,26 @@ mod forward {
 					*out1.add(i) = v;
 					*out2.add(i) = v;
 				}
+			}
+		}
+
+		/// `out = input + sum(added rows) - sum(removed rows)`, i8 rows
+		pub unsafe fn threat_rows<const H: usize>(
+			input: *const i16,
+			out: *mut i16,
+			w: &[[i8; H]],
+			add: &[usize],
+			sub: &[usize],
+		) {
+			for i in 0..H {
+				let mut v = unsafe { *input.add(i) };
+				for &a in add {
+					v = v.wrapping_add(w[a][i] as i16);
+				}
+				for &s in sub {
+					v = v.wrapping_sub(w[s][i] as i16);
+				}
+				unsafe { *out.add(i) = v };
 			}
 		}
 
@@ -629,34 +922,30 @@ mod forward {
 			}
 		}
 
-		pub fn output<const H: usize>(
-			acc: &Accumulator<H>,
-			stm: Color,
-			params: &NNUEParams<H>,
-			bucket: usize,
-		) -> i32 {
-			let (us, them) = match stm {
-				Color::White => (&acc.white, &acc.black),
-				Color::Black => (&acc.black, &acc.white),
-			};
-
-			let [w0, w1] = &params.output_weights[bucket];
-
-			let mut sum: i32 = 0;
-			for i in 0..H {
-				let u = (us[i] as i32).clamp(0, QA);
-				sum += (u * u) * (w0[i] as i32);
-
-				let t = (them[i] as i32).clamp(0, QA);
-				sum += (t * t) * (w1[i] as i32);
+		/// `out[i] = (clamp(side[i]) * clamp(side[i + H/2]) + 256) >> 9` for i < H/2: 0..127, rounded
+		pub fn pairwise<const H: usize>(side: &[i16; H], out: &mut [u8]) {
+			for i in 0..H / 2 {
+				let a = (side[i] as i32).clamp(0, QA);
+				let b = (side[i + H / 2] as i32).clamp(0, QA);
+				out[i] = ((a * b + 256) >> 9) as u8;
 			}
+		}
 
-			let mut output = sum / QA;
-			output += params.output_bias[bucket] as i32;
-			output *= SCALE;
-			output /= QA * QB;
-
-			output
+		/// Layer 1's sums for one stack (biases + weights . x), skipping each group of 4 inputs that's all 0. The
+		/// weights are grouped (see `NNUEParams::l1_stack`): 64 bytes per group, neuron j's 4 at j * 4.
+		pub fn layer1<const H: usize>(x: &[u8; H], weights: &[i8], biases: &[i32; L1]) -> [i32; L1] {
+			let mut sums = *biases;
+			for (xs, ws) in x.chunks_exact(4).zip(weights.chunks_exact(L1 * 4)) {
+				if xs == [0; 4] {
+					continue;
+				}
+				for (j, sum) in sums.iter_mut().enumerate() {
+					for k in 0..4 {
+						*sum += xs[k] as i32 * ws[j * 4 + k] as i32;
+					}
+				}
+			}
+			sums
 		}
 	}
 
@@ -664,8 +953,6 @@ mod forward {
 	#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 	mod simd128 {
 		use super::{Accumulator, NNUEParams};
-		use crate::nnue::{QA, QB, SCALE};
-		use crate::types::color::Color;
 		use std::arch::wasm32::*;
 
 		unsafe fn load(src: *const i16) -> v128 {
@@ -697,6 +984,28 @@ mod forward {
 					}
 					store(out1.add(i), v);
 					store(out2.add(i), v);
+				}
+			}
+		}
+
+		/// `out = input + sum(added rows) - sum(removed rows)`, i8 rows widened to i16, 8 lanes at a time
+		pub unsafe fn threat_rows<const H: usize>(
+			input: *const i16,
+			out: *mut i16,
+			w: &[[i8; H]],
+			add: &[usize],
+			sub: &[usize],
+		) {
+			unsafe {
+				for i in (0..H).step_by(8) {
+					let mut v = load(input.add(i));
+					for &a in add {
+						v = i16x8_add(v, i16x8_load_extend_i8x8(w[a].as_ptr().add(i)));
+					}
+					for &s in sub {
+						v = i16x8_sub(v, i16x8_load_extend_i8x8(w[s].as_ptr().add(i)));
+					}
+					store(out.add(i), v);
 				}
 			}
 		}
@@ -823,46 +1132,6 @@ mod forward {
 				&w[sub2.1],
 			);
 		}
-
-		/// `sum(clamp(v)^2 * w)` as `dot(v, v * w)`, same as the AVX2 `screlu_dot` (see there for why `v * w` fits)
-		fn screlu_dot<const H: usize>(acc: &[i16; H], weights: &[i16; H]) -> v128 {
-			let zero = i16x8_splat(0);
-			let qa = i16x8_splat(QA as i16);
-			let mut sum = i32x4_splat(0);
-			for i in (0..H).step_by(8) {
-				let (v, w) = unsafe { (load(acc.as_ptr().add(i)), load(weights.as_ptr().add(i))) };
-				let v = i16x8_min(i16x8_max(v, zero), qa);
-				sum = i32x4_add(sum, i32x4_dot_i16x8(v, i16x8_mul(v, w)));
-			}
-			sum
-		}
-
-		pub fn output<const H: usize>(
-			acc: &Accumulator<H>,
-			stm: Color,
-			params: &NNUEParams<H>,
-			bucket: usize,
-		) -> i32 {
-			let (us, them) = match stm {
-				Color::White => (&acc.white, &acc.black),
-				Color::Black => (&acc.black, &acc.white),
-			};
-
-			let [w0, w1] = &params.output_weights[bucket];
-			let sum = i32x4_add(screlu_dot(us, w0), screlu_dot(them, w1));
-
-			let mut output = i32x4_extract_lane::<0>(sum)
-				+ i32x4_extract_lane::<1>(sum)
-				+ i32x4_extract_lane::<2>(sum)
-				+ i32x4_extract_lane::<3>(sum);
-
-			output /= QA;
-			output += params.output_bias[bucket] as i32;
-			output *= SCALE;
-			output /= QA * QB;
-
-			output
-		}
 	}
 
 	// ---- AVX2 backend: direct port of the original evaluateNNUE/addWeightsSIMD/
@@ -870,11 +1139,13 @@ mod forward {
 	// doesn't depend on the accumulator/weight arrays having any particular
 	// alignment - a few cycles slower per load than aligned intrinsics on paper,
 	// but a non-issue on any CPU that actually has AVX2 (Sandy Bridge or newer).
-	#[cfg(all(target_feature = "avx2", not(target_feature = "avx512bw")))]
+	// Multilayer: pairwise + layer 1 live here, so AVX-512 builds use this module too (only its row updates are
+	// replaced by the AVX-512 ones there)
+	#[cfg(target_feature = "avx2")]
+	#[cfg_attr(target_feature = "avx512bw", allow(dead_code))]
 	mod avx2 {
 		use super::{Accumulator, NNUEParams};
-		use crate::nnue::{QA, QB, SCALE};
-		use crate::types::color::Color;
+		use crate::nnue::{BIG_HIDDEN, L1, QA};
 		use std::arch::x86_64::*;
 
 		/// `out1 = out2 = input + sum(added rows) - sum(removed rows)`, 16 lanes at a time: each chunk is loaded once,
@@ -906,6 +1177,30 @@ mod forward {
 					}
 					_mm256_storeu_si256(out1.add(i) as *mut __m256i, v);
 					_mm256_storeu_si256(out2.add(i) as *mut __m256i, v);
+				}
+			}
+		}
+
+		/// `out = input + sum(added rows) - sum(removed rows)`, i8 rows widened to i16, 16 lanes at a time
+		#[target_feature(enable = "avx2")]
+		pub unsafe fn threat_rows<const H: usize>(
+			input: *const i16,
+			out: *mut i16,
+			w: &[[i8; H]],
+			add: &[usize],
+			sub: &[usize],
+		) {
+			unsafe {
+				let row = |r: &[i8; H], i: usize| _mm256_cvtepi8_epi16(_mm_loadu_si128(r.as_ptr().add(i) as *const __m128i));
+				for i in (0..H).step_by(16) {
+					let mut v = _mm256_loadu_si256(input.add(i) as *const __m256i);
+					for &a in add {
+						v = _mm256_add_epi16(v, row(&w[a], i));
+					}
+					for &s in sub {
+						v = _mm256_sub_epi16(v, row(&w[s], i));
+					}
+					_mm256_storeu_si256(out.add(i) as *mut __m256i, v);
 				}
 			}
 		}
@@ -1060,56 +1355,123 @@ mod forward {
 			}
 		}
 
-		/// One half's share of the SCReLU dot product, `sum(clamp(v)^2 * w)`, as
-		/// `madd(v, v * w)`. `v * w` fits an i16 because v <= QA = 255 and the
-		/// trainer clips the output weights to |w| <= 1.98 * QB = 126, so this is
-		/// exactly the widen-then-multiply sum, in about half the instructions.
+		/// 16 accumulator values clamped to 0..QA
 		#[target_feature(enable = "avx2")]
-		unsafe fn screlu_dot<const H: usize>(acc: &[i16; H], weights: &[i16; H]) -> __m256i {
-			let zero = _mm256_setzero_si256();
-			let qa = _mm256_set1_epi16(QA as i16);
-			let mut sum = _mm256_setzero_si256();
-			unsafe {
-				for i in (0..H).step_by(16) {
-					let v = _mm256_loadu_si256(acc.as_ptr().add(i) as *const __m256i);
-					let w = _mm256_loadu_si256(weights.as_ptr().add(i) as *const __m256i);
-					let v = _mm256_min_epi16(_mm256_max_epi16(v, zero), qa);
-					let vw = _mm256_mullo_epi16(v, w);
-					sum = _mm256_add_epi32(sum, _mm256_madd_epi16(v, vw));
-				}
-			}
-			sum
+		unsafe fn crelu(p: *const i16) -> __m256i {
+			let v = unsafe { _mm256_loadu_si256(p as *const __m256i) };
+			_mm256_min_epi16(
+				_mm256_max_epi16(v, _mm256_setzero_si256()),
+				_mm256_set1_epi16(QA as i16),
+			)
 		}
 
+		/// 16 accumulator values capped at QA but not at 0: pairwise's second factor. If it's negative the product is
+		/// too (the first factor is >= 0), and packus turns that into 0, the same as clamping it first.
 		#[target_feature(enable = "avx2")]
-		pub unsafe fn output<const H: usize>(
-			acc: &Accumulator<H>,
-			stm: Color,
-			params: &NNUEParams<H>,
-			bucket: usize,
-		) -> i32 {
-			let (us, them) = match stm {
-				Color::White => (&acc.white, &acc.black),
-				Color::Black => (&acc.black, &acc.white),
-			};
+		unsafe fn cap(p: *const i16) -> __m256i {
+			let v = unsafe { _mm256_loadu_si256(p as *const __m256i) };
+			_mm256_min_epi16(v, _mm256_set1_epi16(QA as i16))
+		}
 
-			let [w0, w1] = &params.output_weights[bucket];
-			let sum = unsafe { _mm256_add_epi32(screlu_dot(us, w0), screlu_dot(them, w1)) };
+		/// `out[i] = (clamp(side[i]) * clamp(side[i + H/2]) + 256) >> 9` for i < H/2, 32 at a time. mulhrs is
+		/// `(x * y + 2^14) >> 15`, so with `x = a << 6` (<= 16320, fits an i16) it's exactly that rounded `a * b >> 9`.
+		#[target_feature(enable = "avx2")]
+		pub unsafe fn pairwise<const H: usize>(side: &[i16; H], out: &mut [u8]) {
+			debug_assert_eq!(out.len(), H / 2);
+			let s = side.as_ptr();
+			unsafe {
+				for i in (0..H / 2).step_by(32) {
+					let p0 = _mm256_mulhrs_epi16(
+						_mm256_slli_epi16::<6>(crelu(s.add(i))),
+						cap(s.add(i + H / 2)),
+					);
+					let p1 = _mm256_mulhrs_epi16(
+						_mm256_slli_epi16::<6>(crelu(s.add(i + 16))),
+						cap(s.add(i + 16 + H / 2)),
+					);
+					// packus works per 128-bit lane (p0 0-7, p1 0-7, p0 8-15, p1 8-15); the permute puts them in order
+					let packed =
+						_mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packus_epi16(p0, p1));
+					_mm256_storeu_si256(out.as_mut_ptr().add(i) as *mut __m256i, packed);
+				}
+			}
+		}
 
-			// Horizontal reduction: 8 x i32 lanes -> scalar
-			let lo = _mm256_castsi256_si128(sum);
-			let hi = _mm256_extracti128_si256(sum, 1);
-			let mut s = _mm_add_epi32(lo, hi);
-			s = _mm_add_epi32(s, _mm_srli_si128(s, 8));
-			s = _mm_add_epi32(s, _mm_srli_si128(s, 4));
-			let mut output = _mm_cvtsi128_si32(s);
+		/// `acc + ` each i32 lane's 4 u8 x i8 products summed. With VNNI (AVX-VNNI, or AVX-512 VNNI) that's one
+		/// dpbusd; without it, maddubs (adjacent pairs added to i16: x <= 127 so a pair is at most 2 * 127 * 127, no
+		/// saturation) then madd with 1s to add those pairs. The same result either way.
+		#[inline(always)]
+		unsafe fn dot4(acc: __m256i, x: __m256i, w: __m256i) -> __m256i {
+			#[cfg(target_feature = "avxvnni")]
+			unsafe {
+				_mm256_dpbusd_avx_epi32(acc, x, w)
+			}
+			#[cfg(all(
+				not(target_feature = "avxvnni"),
+				target_feature = "avx512vnni",
+				target_feature = "avx512vl"
+			))]
+			unsafe {
+				_mm256_dpbusd_epi32(acc, x, w)
+			}
+			#[cfg(not(any(
+				target_feature = "avxvnni",
+				all(target_feature = "avx512vnni", target_feature = "avx512vl")
+			)))]
+			unsafe {
+				_mm256_add_epi32(
+					acc,
+					_mm256_madd_epi16(_mm256_maddubs_epi16(x, w), _mm256_set1_epi16(1)),
+				)
+			}
+		}
 
-			output /= QA;
-			output += params.output_bias[bucket] as i32;
-			output *= SCALE;
-			output /= QA * QB;
+		/// Layer 1's sums for one stack (biases + weights . x), over only the groups of 4 inputs that aren't all 0;
+		/// after pairwise, most are. Each group's 4 bytes go to every lane and meet the 64 bytes of weights for
+		/// those 4 inputs and all 16 neurons (see `NNUEParams::l1_stack`), and `dot4` leaves each neuron's 4
+		/// products summed in its own i32 lane.
+		#[target_feature(enable = "avx2")]
+		pub unsafe fn layer1<const H: usize>(
+			x: &[u8; H],
+			weights: &[i8],
+			biases: &[i32; L1],
+		) -> [i32; L1] {
+			const { assert!(H <= BIG_HIDDEN) };
+			debug_assert_eq!(weights.len(), H * L1);
+			let zero = _mm256_setzero_si256();
+			let mut sums = *biases;
+			unsafe {
+				// The non-zero groups: 8 per 32 bytes. Read as an i32 a group is > 0 exactly when it isn't all 0,
+				// since each byte is <= 127.
+				let mut groups = [0u16; BIG_HIDDEN / 4];
+				let mut count = 0;
+				for c in (0..H).step_by(32) {
+					let v = _mm256_loadu_si256(x.as_ptr().add(c) as *const __m256i);
+					let mut mask =
+						_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v, zero))) as u32;
+					while mask != 0 {
+						*groups.get_unchecked_mut(count) = (c / 4) as u16 + mask.trailing_zeros() as u16;
+						count += 1;
+						mask &= mask - 1;
+					}
+				}
 
-			output
+				let x32 = x.as_ptr() as *const i32;
+				let mut lo = _mm256_loadu_si256(sums.as_ptr() as *const __m256i); // neurons 0-7
+				let mut hi = _mm256_loadu_si256(sums.as_ptr().add(8) as *const __m256i); // 8-15
+				for &g in groups.get_unchecked(..count) {
+					let g = g as usize;
+					let xg = _mm256_set1_epi32(x32.add(g).read_unaligned());
+					let w = weights.as_ptr().add(g * L1 * 4);
+					let w0 = _mm256_loadu_si256(w as *const __m256i);
+					let w1 = _mm256_loadu_si256(w.add(32) as *const __m256i);
+					lo = dot4(lo, xg, w0);
+					hi = dot4(hi, xg, w1);
+				}
+				_mm256_storeu_si256(sums.as_mut_ptr() as *mut __m256i, lo);
+				_mm256_storeu_si256(sums.as_mut_ptr().add(8) as *mut __m256i, hi);
+			}
+			sums
 		}
 	}
 
@@ -1120,8 +1482,6 @@ mod forward {
 	#[cfg(target_feature = "avx512bw")]
 	mod avx512 {
 		use super::{Accumulator, NNUEParams};
-		use crate::nnue::{QA, QB, SCALE};
-		use crate::types::color::Color;
 		use std::arch::x86_64::*;
 
 		const LANES: usize = 32;
@@ -1160,6 +1520,31 @@ mod forward {
 					}
 					store(out1.add(i), v);
 					store(out2.add(i), v);
+				}
+			}
+		}
+
+		/// `out = input + sum(added rows) - sum(removed rows)`, i8 rows widened to i16, 32 lanes at a time
+		#[target_feature(enable = "avx512bw")]
+		pub unsafe fn threat_rows<const H: usize>(
+			input: *const i16,
+			out: *mut i16,
+			w: &[[i8; H]],
+			add: &[usize],
+			sub: &[usize],
+		) {
+			unsafe {
+				let row =
+					|r: &[i8; H], i: usize| _mm512_cvtepi8_epi16(_mm256_loadu_si256(r.as_ptr().add(i) as *const __m256i));
+				for i in (0..H).step_by(LANES) {
+					let mut v = load(input.add(i));
+					for &a in add {
+						v = _mm512_add_epi16(v, row(&w[a], i));
+					}
+					for &s in sub {
+						v = _mm512_sub_epi16(v, row(&w[s], i));
+					}
+					store(out.add(i), v);
 				}
 			}
 		}
@@ -1275,50 +1660,6 @@ mod forward {
 				add2_sub2_half(&mut out.white, &input.white, &w[add1.0], &w[add2.0], &w[sub1.0], &w[sub2.0]);
 				add2_sub2_half(&mut out.black, &input.black, &w[add1.1], &w[add2.1], &w[sub1.1], &w[sub2.1]);
 			}
-		}
-
-		/// One half's share of the SCReLU dot product, `madd(v, v * w)` as in the AVX2 version (`v * w` fits an i16).
-		#[target_feature(enable = "avx512bw")]
-		unsafe fn screlu_dot<const H: usize>(acc: &[i16; H], weights: &[i16; H]) -> __m512i {
-			const { assert!(H % LANES == 0) };
-			let zero = _mm512_setzero_si512();
-			let qa = _mm512_set1_epi16(QA as i16);
-			let mut sum = _mm512_setzero_si512();
-			unsafe {
-				for i in (0..H).step_by(LANES) {
-					let v = load(acc.as_ptr().add(i));
-					let w = load(weights.as_ptr().add(i));
-					let v = _mm512_min_epi16(_mm512_max_epi16(v, zero), qa);
-					let vw = _mm512_mullo_epi16(v, w);
-					sum = _mm512_add_epi32(sum, _mm512_madd_epi16(v, vw));
-				}
-			}
-			sum
-		}
-
-		#[target_feature(enable = "avx512bw")]
-		pub unsafe fn output<const H: usize>(
-			acc: &Accumulator<H>,
-			stm: Color,
-			params: &NNUEParams<H>,
-			bucket: usize,
-		) -> i32 {
-			let (us, them) = match stm {
-				Color::White => (&acc.white, &acc.black),
-				Color::Black => (&acc.black, &acc.white),
-			};
-
-			let [w0, w1] = &params.output_weights[bucket];
-			// 16 x i32 lanes -> scalar (wrapping adds, like the AVX2 reduction)
-			let mut output =
-				unsafe { _mm512_reduce_add_epi32(_mm512_add_epi32(screlu_dot(us, w0), screlu_dot(them, w1))) };
-
-			output /= QA;
-			output += params.output_bias[bucket] as i32;
-			output *= SCALE;
-			output /= QA * QB;
-
-			output
 		}
 	}
 }
@@ -1505,6 +1846,226 @@ struct StackEntry<const H: usize> {
 	/// Per colour: how that perspective sees the board (mirroring and king
 	/// bucket). Only meaningful while `accurate`.
 	slots: [KingSlot; 2],
+	/// Threat builds: the threat features' sum (no biases) and each perspective's mirroring it was built with. Only
+	/// meaningful while `threat_ok`.
+	threat: Accumulator<H>,
+	threat_flip: [bool; 2],
+	threat_ok: bool,
+}
+
+/// A position's attacker/attacked pairs, sorted
+#[derive(Clone, Copy)]
+struct ThreatList {
+	keys: [u32; crate::nnue_threats::MAX_THREATS],
+	len: usize,
+}
+
+impl Default for ThreatList {
+	fn default() -> Self {
+		Self { keys: [0; crate::nnue_threats::MAX_THREATS], len: 0 }
+	}
+}
+
+impl ThreatList {
+	fn of(board: &Board) -> Self {
+		let mut list = Self::default();
+		// the board's own threat maps (kept up to date by make_move), traced back to the attacking pieces
+		let mut threats = [[Bitboard::default(); 6]; 2];
+		for (c, color) in [Color::White, Color::Black].into_iter().enumerate() {
+			for (t, pt) in PieceType::ALL.into_iter().enumerate() {
+				threats[c][t] = board.piece_type_attacks(color, pt);
+			}
+		}
+		crate::nnue_threats::for_each_threat(&threats, &piece_bitboards(board), |a, from, q, to| {
+			list.keys[list.len] = crate::nnue_threats::pack(a, from, q, to);
+			list.len += 1;
+		});
+		// `for_each_threat` goes attacker by attacker, square by square, target by target: already in key order
+		debug_assert!(list.keys[..list.len].is_sorted());
+		list
+	}
+
+	fn as_slice(&self) -> &[u32] {
+		&self.keys[..self.len]
+	}
+}
+
+/// `board`'s pieces as [colour][type] bitboards (White = 0; Pawn..King)
+fn piece_bitboards(board: &Board) -> [[Bitboard; 6]; 2] {
+	const TYPES: [PieceType; 6] =
+		[PieceType::Pawn, PieceType::Knight, PieceType::Bishop, PieceType::Rook, PieceType::Queen, PieceType::King];
+	let mut out = [[Bitboard::default(); 6]; 2];
+	for (c, color) in [Color::White, Color::Black].into_iter().enumerate() {
+		for (t, &pt) in TYPES.iter().enumerate() {
+			out[c][t] = board.colored_pieces(color, pt);
+		}
+	}
+	out
+}
+
+/// Rows (of `threat_weights`) of the threat pairs, for one perspective, written to the front of `out`; returns how many
+fn threat_rows_of(keys: &[u32], persp: Color, flip: bool, out: &mut [usize]) -> usize {
+	let mut n = 0;
+	for &key in keys {
+		let (a, from, q, to) = crate::nnue_threats::unpack(key);
+		if let Some(i) = crate::nnue_threats::feature(persp, flip, a, from, q, to) {
+			out[n] = i;
+			n += 1;
+		}
+	}
+	n
+}
+
+/// Most pairs gone + new `ensure_threats` updates by; past it (or past the pairs the position has, about) it builds
+/// from zero instead
+const MAX_DIRTY: usize = 96;
+
+/// The pieces, for working out which threat pairs moves change without listing them all (the way Stockfish's
+/// `do_move` finds its dirty threats): taking a piece off a square or putting one on changes only
+///   * the pairs of the piece itself (it attacks from there)
+///   * the pairs attacking that square (pawns, knights, kings, sliders)
+///   * the pairs of sliders whose rays cross the square (they now see past it, or stop at it)
+/// and each of those is found from that square. Pieces are colour * 6 + type (White = 0), 12 = empty; sliders see
+/// through the enemy king, as the board's threat maps do.
+struct ThreatWalk {
+	pieces: [[u64; 6]; 2],
+	occ: u64,
+	mailbox: [u8; 64],
+}
+
+impl ThreatWalk {
+	fn of(board: &Board) -> Self {
+		let bbs = piece_bitboards(board);
+		let mut walk = Self { pieces: [[0; 6]; 2], occ: 0, mailbox: [12; 64] };
+		for c in 0..2 {
+			for t in 0..6 {
+				let mut b = bbs[c][t].0;
+				walk.pieces[c][t] = b;
+				walk.occ |= b;
+				while b != 0 {
+					walk.mailbox[b.trailing_zeros() as usize] = (c * 6 + t) as u8;
+					b &= b - 1;
+				}
+			}
+		}
+		walk
+	}
+
+	/// What a piece of colour `c` sees through: everything but the enemy king
+	#[inline]
+	fn view(&self, c: usize) -> u64 {
+		self.occ ^ self.pieces[1 - c][5]
+	}
+
+	/// Squares piece `a` on `from` attacks, as the board's threat maps have it
+	#[inline]
+	fn attacks(&self, a: usize, from: u8) -> u64 {
+		use crate::attacking::*;
+		let sq = Square::new(from);
+		let c = a / 6;
+		match a % 6 {
+			0 => get_pawn_attacks(sq, if c == 0 { Color::White } else { Color::Black }).0,
+			1 => get_knight_attacks(sq).0,
+			2 => get_bishop_attacks(sq, Bitboard(self.view(c))).0,
+			3 => get_rook_attacks(sq, Bitboard(self.view(c))).0,
+			4 => get_queen_attacks(sq, Bitboard(self.view(c))).0,
+			_ => get_king_attacks(sq).0,
+		}
+	}
+
+	/// Puts piece `a` on the empty square `sq` (`on`) or takes it off. The pairs that appear go to `appear`, the ones
+	/// that go to `vanish`; false if either list would overflow.
+	fn toggle(&mut self, a: usize, sq: u8, on: bool, appear: &mut [u32], na: &mut usize, vanish: &mut [u32], nv: &mut usize) -> bool {
+		use crate::attacking::*;
+		use crate::nnue_threats::pack;
+		let s = Square::new(sq);
+		let bit = 1u64 << sq;
+		debug_assert_eq!(self.occ & bit != 0, !on);
+
+		// sliders whose rays reach `sq` (not the piece on it): their pairs are worked out before and after. A ray
+		// reaches `sq` the same whether or not it's occupied, so this is the same set both times.
+		let mut sliders = [(0u8, 0u8, 0u64); 16];
+		let mut n = 0;
+		for c in 0..2 {
+			let view = Bitboard(self.view(c));
+			let p = &self.pieces[c];
+			let mut from = (get_bishop_attacks(s, view).0 & (p[2] | p[4])) | (get_rook_attacks(s, view).0 & (p[3] | p[4]));
+			from &= !bit;
+			while from != 0 {
+				let f = from.trailing_zeros() as u8;
+				from &= from - 1;
+				let attacker = self.mailbox[f as usize];
+				sliders[n] = (attacker, f, self.attacks(attacker as usize, f) & self.occ);
+				n += 1;
+			}
+		}
+
+		// the piece's own pairs and the non-sliders attacking `sq`: there only while the piece is
+		let own = |walk: &Self, out: &mut [u32], len: &mut usize| -> bool {
+			let mut targets = walk.attacks(a, sq) & walk.occ & !bit;
+			let room = out.len() - *len;
+			let mut attackers = [0u64; 6];
+			let mut count = targets.count_ones() as usize;
+			for c in 0..2 {
+				let colour = if c == 0 { Color::White } else { Color::Black };
+				// a pawn of `colour` attacks `sq` from where the other colour's pawn on `sq` would attack
+				attackers[c * 3] = get_pawn_attacks(s, !colour).0 & walk.pieces[c][0];
+				attackers[c * 3 + 1] = get_knight_attacks(s).0 & walk.pieces[c][1];
+				attackers[c * 3 + 2] = get_king_attacks(s).0 & walk.pieces[c][5];
+			}
+			count += attackers.iter().map(|b| b.count_ones() as usize).sum::<usize>();
+			if count > room {
+				return false;
+			}
+			while targets != 0 {
+				let to = targets.trailing_zeros() as u8;
+				targets &= targets - 1;
+				out[*len] = pack(a, sq, walk.mailbox[to as usize] as usize, to);
+				*len += 1;
+			}
+			for (k, &b) in attackers.iter().enumerate() {
+				let attacker = (k / 3) * 6 + [0, 1, 5][k % 3];
+				let mut b = b;
+				while b != 0 {
+					let from = b.trailing_zeros() as u8;
+					b &= b - 1;
+					out[*len] = pack(attacker, from, a, sq);
+					*len += 1;
+				}
+			}
+			true
+		};
+
+		if !on && !own(self, vanish, nv) {
+			return false;
+		}
+		let (c, t) = (a / 6, a % 6);
+		self.pieces[c][t] ^= bit;
+		self.occ ^= bit;
+		self.mailbox[sq as usize] = if on { a as u8 } else { 12 };
+		if on && !own(self, appear, na) {
+			return false;
+		}
+
+		for &(attacker, f, before) in &sliders[..n] {
+			let after = self.attacks(attacker as usize, f) & self.occ;
+			for (mut b, out, len, on_board) in [(after & !before, &mut *appear, &mut *na, true), (before & !after, &mut *vanish, &mut *nv, false)] {
+				if b.count_ones() as usize > out.len() - *len {
+					return false;
+				}
+				while b != 0 {
+					let to = b.trailing_zeros() as u8;
+					b &= b - 1;
+					// the piece there: `sq`'s is `a` (on the board only on its side of the change), the rest didn't move
+					let q = if to == sq { a } else { self.mailbox[to as usize] as usize };
+					debug_assert!(to != sq || on == on_board);
+					out[*len] = pack(attacker as usize, f, q, to);
+					*len += 1;
+				}
+			}
+		}
+		true
+	}
 }
 
 /// One net's parameters and accumulator stack
@@ -1513,6 +2074,16 @@ struct Network<const H: usize> {
 	stack: Box<[StackEntry<H>]>,
 	index: usize,
 	finny: FinnyTable<H>,
+	/// `ensure_threats`' working lists, kept here so an eval allocates nothing
+	threat_scratch: Box<ThreatScratch>,
+}
+
+/// The pairs gone and new since the ply the threat accumulator is updated from, and the rows to add and remove
+struct ThreatScratch {
+	gone: [u32; MAX_DIRTY],
+	new: [u32; MAX_DIRTY],
+	add: [usize; crate::nnue_threats::MAX_THREATS],
+	sub: [usize; crate::nnue_threats::MAX_THREATS],
 }
 
 impl<const H: usize> Network<H> {
@@ -1522,12 +2093,35 @@ impl<const H: usize> Network<H> {
 			stack: vec![StackEntry::default(); MAX_PLY + 1].into_boxed_slice(),
 			index: 0,
 			finny: FinnyTable::new(),
+			threat_scratch: Box::new(ThreatScratch {
+				gone: [0; MAX_DIRTY],
+				new: [0; MAX_DIRTY],
+				add: [0; crate::nnue_threats::MAX_THREATS],
+				sub: [0; crate::nnue_threats::MAX_THREATS],
+			}),
 		}
 	}
 
 	fn reset(&mut self, board: &Board) {
 		self.index = 0;
 		self.full_refresh(board);
+	}
+
+	/// `board`'s accumulator as pairwise sees it: with threat inputs, the piece and threat accumulators summed (for
+	/// `permute`'s statistics)
+	fn pairwise_input(&mut self, board: &Board) -> Accumulator<H> {
+		self.reset(board);
+		let mut sum = self.stack[self.index].accumulator;
+		if THREATS && let Some(params) = self.parameters {
+			self.ensure_threats(params, board);
+			let entry = &self.stack[self.index];
+			for (out, t) in [(&mut sum.white, &entry.threat.white), (&mut sum.black, &entry.threat.black)] {
+				for (o, &v) in out.iter_mut().zip(t.iter()) {
+					*o = o.wrapping_add(v);
+				}
+			}
+		}
+		sum
 	}
 
 	fn full_refresh(&mut self, board: &Board) {
@@ -1556,6 +2150,7 @@ impl<const H: usize> Network<H> {
 
 		entry.accurate = true;
 		entry.slots = slots;
+		entry.threat_ok = false;
 	}
 
 	fn push(&mut self, delta: MoveDelta) {
@@ -1567,6 +2162,7 @@ impl<const H: usize> Network<H> {
 
 		let entry = &mut self.stack[self.index];
 		entry.accurate = false;
+		entry.threat_ok = false;
 		entry.delta = delta;
 	}
 
@@ -1581,11 +2177,103 @@ impl<const H: usize> Network<H> {
 		};
 
 		self.ensure_accurate(&params, board);
+		let stack: usize = (board.occupancies().popcount() - 2) / 4;
+
+		if THREATS {
+			self.ensure_threats(params, board);
+			let entry = &self.stack[self.index];
+			let mut sum = entry.accumulator;
+			for (out, t) in [(&mut sum.white, &entry.threat.white), (&mut sum.black, &entry.threat.black)] {
+				for (o, &v) in out.iter_mut().zip(t.iter()) {
+					*o = o.wrapping_add(v);
+				}
+			}
+			return forward::output(&sum, board.side_to_move(), &params, stack);
+		}
 
 		let acc = &self.stack[self.index].accumulator;
-		let output_bucket: usize = (board.occupancies().popcount() - 2) / 4;
+		forward::output(acc, board.side_to_move(), &params, stack)
+	}
 
-		forward::output(acc, board.side_to_move(), &params, output_bucket)
+	/// Brings the current ply's threat accumulator up to date: from the parent ply's when that one is up to date and
+	/// a perspective's mirroring didn't change (the pairs' difference), from zero otherwise.
+	fn ensure_threats(&mut self, params: &'static NNUEParams<H>, board: &Board) {
+		let index = self.index;
+		if self.stack[index].threat_ok {
+			return;
+		}
+		let flip = [
+			king_slot(Color::White, board.king_square(Color::White)).flip,
+			king_slot(Color::Black, board.king_square(Color::Black)).flip,
+		];
+		let (before, after) = self.stack.split_at_mut(index);
+		let entry = &mut after[0];
+		let scratch = &mut *self.threat_scratch;
+
+		// Update from the nearest ply above whose threat accumulator is up to date (search often skips evaluating a
+		// ply): undo the moves since, from this position back to that one, noting the pairs each piece taken off or
+		// put back changes. A pair that vanishes going back is one the moves added, one that appears is one they
+		// removed. Pairs are board squares and pieces, not features, so a king crossing the d/e line and back in
+		// between doesn't matter; only whether each perspective's mirroring is the same as there.
+		let base_at = before.iter().rposition(|p| p.threat_ok);
+		let (mut gone, mut new) = (0, 0);
+		let mut walked = base_at.is_some_and(|k| before[k].threat_flip.iter().zip(flip).any(|(&a, b)| a == b));
+		if walked {
+			let mut walk = ThreatWalk::of(board);
+			let k = base_at.unwrap();
+			'plies: for e in std::iter::once(&*entry).chain(before[k + 1..].iter().rev()) {
+				let (added, n_added, removed, n_removed) = e.delta.changes();
+				for (on, &(piece, sq)) in added[..n_added].iter().map(|x| (false, x)).chain(removed[..n_removed].iter().map(|x| (true, x))) {
+					let a = piece.color() as usize * 6 + piece.piece_type() as usize;
+					if !walk.toggle(a, sq as u8, on, &mut scratch.gone, &mut gone, &mut scratch.new, &mut new) {
+						walked = false;
+						break 'plies;
+					}
+				}
+			}
+			// pairs both added and removed on the way (a piece moving off and back, a slider's ray opening and
+			// closing): their rows would cancel, so they're dropped before any row is read
+			if walked {
+				let mut i = 0;
+				while i < new {
+					if let Some(j) = scratch.gone[..gone].iter().position(|&g| g == scratch.new[i]) {
+						gone -= 1;
+						scratch.gone[j] = scratch.gone[gone];
+						new -= 1;
+						scratch.new[i] = scratch.new[new];
+					} else {
+						i += 1;
+					}
+				}
+			}
+		}
+
+		let zero = [0i16; H];
+		let mut list = None;
+		for (p, persp) in [Color::White, Color::Black].into_iter().enumerate() {
+			let out = match persp {
+				Color::White => &mut entry.threat.white,
+				Color::Black => &mut entry.threat.black,
+			};
+			match base_at.map(|k| &before[k]) {
+				Some(b) if walked && b.threat_flip[p] == flip[p] => {
+					let na = threat_rows_of(&scratch.new[..new], persp, flip[p], &mut scratch.add);
+					let ns = threat_rows_of(&scratch.gone[..gone], persp, flip[p], &mut scratch.sub);
+					let input = match persp {
+						Color::White => &b.threat.white,
+						Color::Black => &b.threat.black,
+					};
+					forward::replay_threat_rows(input, out, params, &scratch.add[..na], &scratch.sub[..ns]);
+				}
+				_ => {
+					let list = list.get_or_insert_with(|| ThreatList::of(board));
+					let na = threat_rows_of(list.as_slice(), persp, flip[p], &mut scratch.add);
+					forward::replay_threat_rows(&zero, out, params, &scratch.add[..na], &[]);
+				}
+			}
+		}
+		entry.threat_flip = flip;
+		entry.threat_ok = true;
 	}
 
 	/// `board` is the position at the current ply. If a king changed slot
@@ -1860,11 +2548,12 @@ impl Default for NNUE {
 }
 
 #[cfg(test)]
+#[cfg_attr(feature = "threats", allow(unused_imports, dead_code))]
 mod tests {
 	use super::{
 		Accumulator, BIG_PARAMS, DEFAULT_NET, KingSlot, MoveDelta, NNUE, NNUEParams, NetSize,
-		Network, QA, QB, SCALE, SMALL_PARAMS, active_net, forward, king_slot, king_slots, set_net,
-		try_init_embedded,
+		L1, L2, L2_IN, Network, QA, QH, QL1, SCALE, SMALL_PARAMS, STACKS, active_net, forward, king_slot, king_slots,
+		set_net, try_init_embedded,
 	};
 	use crate::board::Board;
 	use crate::board::generate_moves::AllMoves;
@@ -1911,7 +2600,95 @@ mod tests {
 			acc.white == fresh_acc.white && acc.black == fresh_acc.black,
 			"accumulator differs, {board}"
 		);
+		if super::THREATS {
+			// the board's incremental threat maps == the trainer's from-scratch ones
+			let pieces = super::piece_bitboards(board);
+			let fresh_threats = crate::board::piece_threats_of(&pieces);
+			for (c, color) in [Color::White, Color::Black].into_iter().enumerate() {
+				for (t, pt) in PieceType::ALL.into_iter().enumerate() {
+					assert_eq!(board.piece_type_attacks(color, pt), fresh_threats[c][t], "piece threats differ, {board}");
+				}
+			}
+			let (t, ft) = (&net.stack[net.index].threat, &fresh.stack[0].threat);
+			assert!(t.white == ft.white && t.black == ft.black, "threat accumulator differs, {board}");
+		}
 		assert_eq!(incremental, refreshed, "{board}");
+	}
+
+	/// Random weights (threat builds have no embedded net to test with)
+	#[cfg(feature = "threats")]
+	fn random_params<const H: usize>(mut seed: u64) -> &'static NNUEParams<H> {
+		use std::alloc::{Layout, alloc_zeroed};
+		let p = unsafe { &mut *(alloc_zeroed(Layout::new::<NNUEParams<H>>()) as *mut NNUEParams<H>) };
+		for row in p.input_weights.iter_mut() {
+			for w in row.iter_mut() {
+				*w = (next(&mut seed) % 97) as i16 - 48;
+			}
+		}
+		for row in p.threat_weights.iter_mut() {
+			for w in row.iter_mut() {
+				*w = (next(&mut seed) % 97) as i8 - 48;
+			}
+		}
+		for b in p.input_biases.iter_mut() {
+			*b = (next(&mut seed) % 200) as i16;
+		}
+		for stack in p.l1_weights.iter_mut() {
+			for n in stack.iter_mut() {
+				for w in n.iter_mut() {
+					*w = (next(&mut seed) % 21) as i8 - 10;
+				}
+			}
+		}
+		for stack in p.l2_weights.iter_mut() {
+			for n in stack.iter_mut() {
+				for w in n.iter_mut() {
+					*w = (next(&mut seed) % 21) as i8 - 10;
+				}
+			}
+		}
+		for stack in p.l3_weights.iter_mut() {
+			for w in stack.iter_mut() {
+				*w = (next(&mut seed) % 21) as i8 - 10;
+			}
+		}
+		p
+	}
+
+	#[cfg(feature = "threats")]
+	#[test]
+	fn threats_incremental_matches_refresh() {
+		let small = random_params::<{ super::SMALL_HIDDEN }>(7);
+		incremental_matches_refresh(|| Network::new(Some(small)));
+	}
+
+	/// The threat accumulator built from scratch is the sum of `nnue_threats::features`' rows (what the trainer sees)
+	#[cfg(feature = "threats")]
+	#[test]
+	fn threat_accumulator_is_the_feature_sum() {
+		const H: usize = super::SMALL_HIDDEN;
+		let params = random_params::<H>(11);
+		for fen in FENS {
+			let board = Board::parse_fen_string(fen).unwrap();
+			let mut net = Network::new(Some(params));
+			net.reset(&board);
+			net.evaluate(&board);
+			let pieces = super::piece_bitboards(&board);
+			for persp in [Color::White, Color::Black] {
+				let flip = king_slot(persp, board.king_square(persp)).flip;
+				let mut want = [0i16; H];
+				for i in crate::nnue_threats::features(&pieces, persp, flip) {
+					for (w, &x) in want.iter_mut().zip(params.threat_weights[i].iter()) {
+						*w = w.wrapping_add(x as i16);
+					}
+				}
+				let got = match persp {
+					Color::White => net.stack[0].threat.white,
+					Color::Black => net.stack[0].threat.black,
+				};
+				assert!(got == want, "{fen} {persp:?}");
+			}
+		}
 	}
 
 	/// Random walks shaped like search: go down a few plies, back up some, evaluating along the way (not at every
@@ -1955,12 +2732,16 @@ mod tests {
 		);
 	}
 
+	#[cfg(not(feature = "threats"))]
+	#[cfg(not(feature = "threats"))]
 	#[test]
 	fn incremental_matches_refresh_big() {
 		assert!(try_init_embedded());
 		incremental_matches_refresh(|| Network::new(*BIG_PARAMS.read().unwrap()));
 	}
 
+	#[cfg(not(feature = "threats"))]
+	#[cfg(not(feature = "threats"))]
 	#[test]
 	fn incremental_matches_refresh_small() {
 		assert!(try_init_embedded());
@@ -1968,6 +2749,7 @@ mod tests {
 	}
 
 	/// A pinned NNUE uses its own net whatever the global choice is (datagen's big-vs-small games)
+	#[cfg(not(feature = "threats"))]
 	#[test]
 	fn forced_net_ignores_set_net() {
 		let _guard = NET_LOCK.lock().unwrap();
@@ -2020,6 +2802,7 @@ mod tests {
 
 	/// Mirrored inputs make the net blind to left vs right, so a position and its mirror image must evaluate the same,
 	/// with both nets.
+	#[cfg(not(feature = "threats"))]
 	#[test]
 	fn mirror_image_evaluates_the_same() {
 		let _lock = NET_LOCK.lock().unwrap();
@@ -2048,6 +2831,7 @@ mod tests {
 	}
 
 	/// `Net` really switches nets: the two give different evals for the same position.
+	#[cfg(not(feature = "threats"))]
 	#[test]
 	fn set_net_switches() {
 		let _lock = NET_LOCK.lock().unwrap();
@@ -2108,39 +2892,65 @@ mod tests {
 		assert_eq!(bucket(Color::Black, 6), 3); // g1 = g8 from black's side
 	}
 
-	/// The (possibly SIMD) output matches a plain wide-integer version of the same formula.
+	/// The (possibly SIMD, zero-skipping) output matches a plain wide-integer version of the same maths over every
+	/// input, including positions where many inputs are 0 (few pieces) and none skipped.
+	#[cfg(not(feature = "threats"))]
 	#[test]
 	fn output_matches_reference() {
 		fn reference<const H: usize>(
 			acc: &Accumulator<H>,
 			stm: Color,
 			p: &NNUEParams<H>,
-			bucket: usize,
+			stack: usize,
 		) -> i32 {
 			let (us, them) = match stm {
 				Color::White => (&acc.white, &acc.black),
 				Color::Black => (&acc.black, &acc.white),
 			};
-			let mut sum: i64 = 0;
-			for i in 0..H {
-				let u = (us[i] as i64).clamp(0, QA as i64);
-				let t = (them[i] as i64).clamp(0, QA as i64);
-				sum += u * u * p.output_weights[bucket][0][i] as i64;
-				sum += t * t * p.output_weights[bucket][1][i] as i64;
+			let mut x = vec![0i64; H];
+			for (side, half) in [us, them].into_iter().zip([0, H / 2]) {
+				for i in 0..H / 2 {
+					let a = (side[i] as i64).clamp(0, QA as i64);
+					let b = (side[i + H / 2] as i64).clamp(0, QA as i64);
+					x[half + i] = (a * b + 256) / 512;
+				}
 			}
-			(((sum / QA as i64) as i32 + p.output_bias[bucket] as i32) * SCALE) / (QA * QB)
+			let (one, l1_one) = ((127 * QH) as i64, (127 * QL1) as i64);
+			let screlu = |v: i64, o: i64| v.clamp(0, o).pow(2) / (o * o / one);
+			let w1 = p.l1_stack(stack);
+			let l1: Vec<i64> = (0..L1)
+				.map(|j| {
+					let dot: i64 = (0..H).map(|i| x[i] * w1[(i / 4) * L1 * 4 + j * 4 + i % 4] as i64).sum();
+					p.l1_biases[stack][j] as i64 + dot
+				})
+				.collect();
+			let h1: Vec<i64> = l1
+				.iter()
+				.map(|&v| screlu(v, l1_one))
+				.chain(l1.iter().map(|&v| v.clamp(0, l1_one) * one / l1_one))
+				.collect();
+			let h2: Vec<i64> = (0..L2)
+				.map(|k| {
+					let w2 = p.l2_stack(stack);
+					let dot: i64 = (0..L2_IN).map(|j| h1[j] * w2[j * L2 + k] as i64).sum();
+					screlu(p.l2_biases[stack][k] as i64 + dot / QH as i64, one)
+				})
+				.collect();
+			let out: i64 = p.l3_biases[stack] as i64
+				+ (0..L2).map(|k| h2[k] * p.l3_weights[stack][k] as i64).sum::<i64>() / QH as i64;
+			(out * SCALE as i64 / one) as i32
 		}
 		fn check<const H: usize>(mut net: Network<H>) {
-			for fen in FENS {
+			for fen in FENS.iter().chain(&["8/8/4k3/8/8/3K4/8/8 w - - 0 1", "8/5k2/8/3q4/8/2K5/8/7R b - - 0 1"]) {
 				let board = Board::parse_fen_string(fen).unwrap();
 				net.reset(&board);
 				let params = net.parameters.unwrap();
 				let acc = net.stack[0].accumulator;
-				let bucket = (board.occupancies().popcount() - 2) / 4;
+				let stack = (board.occupancies().popcount() - 2) / 4;
 				for stm in [Color::White, Color::Black] {
 					assert_eq!(
-						forward::output(&acc, stm, &params, bucket),
-						reference(&acc, stm, &params, bucket),
+						forward::output(&acc, stm, &params, stack),
+						reference(&acc, stm, &params, stack),
 						"{fen}"
 					);
 				}
@@ -2149,5 +2959,37 @@ mod tests {
 		assert!(try_init_embedded());
 		check(Network::new(*BIG_PARAMS.read().unwrap()));
 		check(Network::new(*SMALL_PARAMS.read().unwrap()));
+	}
+
+	/// The load-time rearranging of the l1 and l2 weights: every weight, read straight from the file's
+	/// [stack][neuron][input] bytes, lands where `l1_stack` and `l2_stack` say
+	#[cfg(not(feature = "threats"))]
+	#[test]
+	fn hidden_weights_rearranged() {
+		fn check<const H: usize>(bytes: &[u8], params: &NNUEParams<H>) {
+			let start = std::mem::offset_of!(NNUEParams<H>, l1_weights);
+			for stack in 0..STACKS {
+				let grouped = params.l1_stack(stack);
+				for j in 0..L1 {
+					for i in 0..H {
+						let file = bytes[start + (stack * L1 + j) * H + i] as i8;
+						assert_eq!(grouped[(i / 4) * L1 * 4 + j * 4 + i % 4], file, "stack {stack} neuron {j} input {i}");
+					}
+				}
+			}
+			let start = std::mem::offset_of!(NNUEParams<H>, l2_weights);
+			for stack in 0..STACKS {
+				let transposed = params.l2_stack(stack);
+				for k in 0..L2 {
+					for j in 0..L2_IN {
+						let file = bytes[start + (stack * L2 + k) * L2_IN + j] as i8;
+						assert_eq!(transposed[j * L2 + k], file, "l2 stack {stack} neuron {k} input {j}");
+					}
+				}
+			}
+		}
+		assert!(try_init_embedded());
+		check(super::BIG_BYTES, &BIG_PARAMS.read().unwrap().clone().unwrap());
+		check(super::SMALL_BYTES, &SMALL_PARAMS.read().unwrap().clone().unwrap());
 	}
 }

@@ -3,6 +3,8 @@ pub mod generate_moves;
 mod is_legal;
 mod key_after;
 mod make_move;
+pub use make_move::piece_threats_of;
+pub(crate) use make_move::attack_fn_for;
 pub mod parse;
 mod makes_check;
 

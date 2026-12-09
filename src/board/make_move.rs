@@ -386,7 +386,35 @@ impl Board {
 	}
 }
 
-fn attack_fn_for(color: Color, piece_type: PieceType) -> fn(Square, Bitboard) -> Bitboard {
+/// `refresh_piece_threats`' per colour / piece type attacks from bare piece bitboards (`pieces[colour][piece type]`):
+/// the same `piece_threats` the board keeps, sliders seeing through the enemy king included. The NNUE threat inputs
+/// read the board's own; the trainer has no `Board`, so it uses this (it depends on this crate), and a test checks the
+/// two agree.
+pub fn piece_threats_of(
+	pieces: &[[Bitboard; PieceType::NUM]; Color::NUM],
+) -> [[Bitboard; PieceType::NUM]; Color::NUM] {
+	let mut occ = Bitboard(0);
+	for side in pieces {
+		for &bb in side {
+			occ |= bb;
+		}
+	}
+	let mut out = [[Bitboard(0); PieceType::NUM]; Color::NUM];
+	for color in Color::ALL {
+		let occ_missing_their_king = occ ^ pieces[!color as usize][PieceType::King as usize];
+		for piece_type in PieceType::ALL {
+			let get_attack = attack_fn_for(color, piece_type);
+			let mut attacked = Bitboard(0);
+			for sq in pieces[color as usize][piece_type as usize] {
+				attacked |= get_attack(sq, occ_missing_their_king);
+			}
+			out[color as usize][piece_type as usize] = attacked;
+		}
+	}
+	out
+}
+
+pub(crate) fn attack_fn_for(color: Color, piece_type: PieceType) -> fn(Square, Bitboard) -> Bitboard {
 	match piece_type {
 		PieceType::Pawn => {
 			if color == Color::White {

@@ -3,6 +3,7 @@ pub mod attacking;
 pub mod board;
 pub mod history;
 pub mod nnue;
+pub mod nnue_threats;
 pub mod params;
 pub mod platform;
 pub mod rays;

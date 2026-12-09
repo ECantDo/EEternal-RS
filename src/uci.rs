@@ -171,6 +171,16 @@ impl Uci {
 				let args: Vec<&str> = rest.split_whitespace().collect();
 				crate::utils::bench::bench::<true>(&args);
 			}
+			"permute" => {
+				// offline: reorder a net's neurons for the sparse layer 1 (see nnue::permute_file)
+				match rest.split_whitespace().collect::<Vec<_>>()[..] {
+					[input, output, fens] => match crate::nnue::permute_file(input, output, fens) {
+						Ok(summary) => println!("{summary}"),
+						Err(e) => println!("permute failed: {e}"),
+					},
+					_ => println!("usage: permute <in.bin> <out.bin> <fens.txt>"),
+				}
+			}
 			#[cfg(feature = "data_gen")]
 			"datagen" => {
 				let args: Vec<&str> = rest.split_whitespace().collect();

@@ -17,6 +17,8 @@ default = ["embed-nnue", "avx2", "prefetch", "syzygy"]
 # Syzygy tablebase probing through Fathom (C, compiled by build.rs; skipped on wasm)
 syzygy = []
 embed-nnue = []
+# NNUE threat inputs (src/nnue_threats.rs): nets with them are loaded with EvalFile, not embedded
+threats = []
 avx2 = []
 nightly = []
 prefetch = []
