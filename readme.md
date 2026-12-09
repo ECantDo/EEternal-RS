@@ -35,6 +35,8 @@ Time control: `10+0.1` (10 seconds, plus 0.1 seconds per move), 16MB hash.
 
 | Version                                                                 | Approx Elo        | Games | Opponents | Opponent Elo | Results                           |
 |-------------------------------------------------------------------------|-------------------|-------|-----------|--------------|-----------------------------------|
+| [0.3.9](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.9)     | **3598 +/- 10**   | 3136  | 41        | 3311 to 3765 | [games](docs/elo_results.md#039)  |
+| [0.3.8](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.8)     | **3606 +/- 9**    | 3456  | 41        | 3311 to 3765 | [games](docs/elo_results.md#038)  |
 | [0.3.6](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.6)     | **3599 +/- 14**   | 1600  | 25        | 3367 to 3693 | [games](docs/elo_results.md#036)  |
 | [0.3.4](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.4)     | **3570 +/- 15**   | 1152  | 18        | 3485 to 3674 | [games](docs/elo_results.md#034)  |
 | [0.3.3](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.3)     | **3587 +/- 14**   | 1664  | 26        | 3311 to 3638 | [games](docs/elo_results.md#033)  |
@@ -87,10 +89,12 @@ On 1 thread, expect about 0.3.0's rating.
 
 ## Approx CCRL Blitz Elo
 
-Time control: `60+0.1` (60 seconds, plus 0.1 seconds per move), 128MB hash.
+Time control: `60+0.5` (60 seconds, plus 0.5 seconds per move), 128MB hash, 3-4-5 piece Syzygy tablebases, closer to
+CCRL's own conditions. Versions before 0.3.9 were tested at `60+0.1` without tablebases.
 
 | Version                                                               | Approx Elo\*            | Games | Opponents | Opponent Elo | Results                            |
 |-----------------------------------------------------------------------|-------------------------|-------|-----------|--------------|------------------------------------|
+| [0.3.9](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.9)   | **3610 +/- 16**         | 1152  | 18        | 3219 to 3655 | [games](docs/ccrl_results.md#039)  |
 | [0.3.0](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.0)   | **3532 +/- 15**         | 1216  | 9         | 3377 to 3525 | [games](docs/ccrl_results.md#030)  |
 | [0.2.6](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.2.6)   | **3544 +/- 15**         | 1856  | 9         | 3094 to 3511 | [games](docs/ccrl_results.md#026)  |
 | [0.2.1](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.2.1)   | **3400 +/- 20**         | 799   | 5         | 3094 to 3419 | [games](docs/ccrl_results.md#021)  |

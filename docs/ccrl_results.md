@@ -36,6 +36,31 @@ about 120 Elo under its rating, and it turns out 1.0.0 does too, while 2.0.0 is 
 Both are still in the pool and the CCRL averages, weighted like any other opponent, so they do pull the estimates up a
 little. Possibly it's my builds (all three are built from source), **_or they just really don't like my engine_**.
 
+## 0.3.9
+
+Approx CCRL Blitz Elo: **3610 +/- 16**, 1152 games
+
+| Opponent | CCRL Elo | Games | W | L | D | Score | Estimate |
+|----------|----------|-------|---|---|---|-------|----------|
+| `Pounce 3.0.0` | 3219 | 64 | 51 | 1 | 12 | 89.1% | 3583 +/- 107 |
+| `StockNemo 5.7.0.0` | 3270 | 64 | 49 | 0 | 15 | 88.3% | 3621 +/- 93 |
+| `Mantissa 3.7.2` | 3311 | 64 | 53 | 0 | 11 | 91.4% | 3722 +/- 113 |
+| `Reckless 0.6.0` | 3377 | 64 | 43 | 5 | 16 | 79.7% | 3614 +/- 86 |
+| `Avalanche 2.1.0` | 3391 | 64 | 44 | 3 | 17 | 82.0% | 3655 +/- 86 |
+| `Stash 37.0` | 3419 | 64 | 33 | 3 | 28 | 73.4% | 3596 +/- 65 |
+| `BlackCore 6.0` | 3438 | 64 | 40 | 2 | 22 | 79.7% | 3675 +/- 75 |
+| `Reckless 0.7.0` | 3492 | 64 | 31 | 10 | 23 | 66.4% | 3610 +/- 71 |
+| `Stockfish 10` | 3509 | 64 | 28 | 12 | 24 | 62.5% | 3598 +/- 69 |
+| `Halogen 12` | 3525 | 64 | 30 | 6 | 28 | 68.8% | 3662 +/- 65 |
+| `Stockfish 11` | 3563 | 64 | 25 | 8 | 31 | 63.3% | 3658 +/- 62 |
+| `Viridithas 11.0.0` | 3570 | 64 | 18 | 8 | 38 | 57.8% | 3625 +/- 54 |
+| `Koivisto 8.0` | 3590 | 64 | 13 | 11 | 40 | 51.6% | 3601 +/- 53 |
+| `Viridithas 12.0.0` | 3600 | 64 | 15 | 15 | 34 | 50.0% | 3600 +/- 59 |
+| `Stormphrax 5.0.0` | 3615 | 64 | 16 | 21 | 27 | 46.1% | 3588 +/- 66 |
+| `Halogen 13` | 3620 | 64 | 11 | 28 | 25 | 36.7% | 3525 +/- 68 |
+| `Viridithas 13.0.0` | 3638 | 64 | 10 | 24 | 30 | 39.1% | 3561 +/- 63 |
+| `Stockfish 12` | 3655 | 64 | 11 | 24 | 29 | 39.8% | 3583 +/- 64 |
+
 ## 0.3.0
 
 Approx CCRL Blitz Elo: **3532 +/- 15**, 1216 games
