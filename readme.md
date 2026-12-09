@@ -19,9 +19,9 @@ Qiles Corey, from the
 - [ ] Get to 3600 Elo in self testing
 - [ ] Get to 3600 Elo on the CCRL Blitz rating list
 - [x] Implement **LazySMP** (properly)
-- [ ] Implement **Syzygy** tablebase support
+- [x] Implement **Syzygy** tablebase support
 - [ ] Implement **MultiPV** to see more good lines from the engine
-- [ ] Implement an improved **Multi-layer NNUE** (Implemented, but not yet stronger than the current net)
+- [x] Implement an improved **Multi-layer NNUE** (with threat inputs, in 0.3.9)
 - [ ] Find who to pester to get my engine on the CCRL list (and get on the list(s))
 - [x] Beat Stockfish 10 in Chess960
 
@@ -163,6 +163,7 @@ positions, each played with both colours), no tablebases.
 | 0.3.5          | [Time management](https://www.chessprogramming.org/Time_Management): the soft time limit now scales with how much of the search went into the best move (from depth 7: a best move that took most of the nodes is clear, so stop sooner) and with how many iterations in a row the best move has held (right after it changes, think longer). SPRTs: node TM **+25.3 +/- 11.7** (880 games), best-move stability **+7.0 +/- 5.3** (4474 games). Score-drop TM (+0.3 +/- 3.8) and instant single replies (-10.6 +/- 9.2) failed and are off.                                                                                                                                                                                     |
 | 0.3.6          | [Correction history](https://www.chessprogramming.org/Static_Evaluation_Correction_History) for non-pawn pieces: alongside the pawn table, each side's non-pawn pieces get their own hash key, both indexing one shared table, and all three corrections are summed into the static eval. Also quiet history in [futility pruning](https://www.chessprogramming.org/Futility_Pruning): a quiet move's history widens or narrows its margin. SPRTs: non-pawn correction history **+10.7 +/- 7.3** (2406 games), futility history **+7.9 +/- 5.8** (3474 games). Per-colour non-pawn tables (-3.8 +/- 6.3), capture history in LMR (+0.2 +/- 3.8) and in SEE pruning (-7.8 +/- 8.1) failed and are off.                           |
 | 0.3.8          | [TT-PV](https://www.chessprogramming.org/Transposition_Table): each TT entry remembers whether its position was ever on the PV, and late moves at those nodes are reduced less. Also a new small net: the 512 net trained further on games from a kings-centre book (EEternal vs Stockfish 19 from positions where its king got stuck in the centre with queens on). SPRTs: TT-PV **+3.1 +/- 3.9** (7938 games, passed by hand), small net **+6.9 +/- 5.2** (5754 games, small net only). QS move-count pruning (-4.7 +/- 6.7) and no pruning of checking moves (-4.9 +/- 6.9) failed and are off.                                                                                                                              |
+| 0.3.9          | [Multi-layer NNUE](https://www.chessprogramming.org/NNUE) with threat inputs: the accumulator gets a second set of inputs for which piece attacks which (attacker, square, attacked piece, square), then a pairwise activation and 16 -> 32 -> 1 hidden layers in 8 stacks picked by piece count. Both nets were retrained this way. SPRTs: small net **+18.3 +/- 9.9** at 10+0.1 (1410 games; **+126** at fixed nodes), big net **-0.9 +/- 5.4** at 10+0.1 (5114 games; **+174** at fixed nodes) - the new nets are much slower per node, so the big one only breaks even at 10+0.1, and should gain at longer time controls. Also [Syzygy](https://www.chessprogramming.org/Syzygy_Bases) tablebase probing, and a mate aspiration window: once a mate is found, the next iteration only looks for mate scores (**+3.5 +/- 6.1**, 3012 games, non-regression). |
 
 **Why share *everything*?**<br>
 I am wanting to save a full history of changes that I have made, to track the Elo progression of my engine. Furthermore,
