@@ -58,8 +58,6 @@ pub const INPUT_ROWS: usize = INPUT_SIZE * KING_BUCKETS;
 /// the pairwise activation.
 pub const THREAT_ROWS: usize = if cfg!(feature = "threats") { crate::nnue_threats::THREAT_FEATURES } else { 0 };
 const THREATS: bool = THREAT_ROWS > 0;
-#[cfg(all(feature = "threats", feature = "embed-nnue"))]
-compile_error!("threat nets aren't embedded: build with --no-default-features --features threats,... and load one with EvalFile");
 /// Layer stacks, picked by piece count
 pub const STACKS: usize = 8;
 pub const L1: usize = 16;

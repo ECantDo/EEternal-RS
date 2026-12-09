@@ -13,11 +13,11 @@ viriformat = { version = "3.0.0", optional = true }
 cc = "1.2"
 
 [features]
-default = ["embed-nnue", "avx2", "prefetch", "syzygy"]
+default = ["embed-nnue", "avx2", "prefetch", "syzygy", "threats"]
 # Syzygy tablebase probing through Fathom (C, compiled by build.rs; skipped on wasm)
 syzygy = []
 embed-nnue = []
-# NNUE threat inputs (src/nnue_threats.rs): nets with them are loaded with EvalFile, not embedded
+# NNUE threat inputs (src/nnue_threats.rs), on by default since 0.3.9 (the embedded nets have them)
 threats = []
 avx2 = []
 nightly = []
