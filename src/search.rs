@@ -99,7 +99,10 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 		search_data.tb_probe_in_search = !ranking.dtz;
 		// every thread ranks the root itself; count it once
 		if search_data.thread_id == 0 {
-			search_data.shared_data.tb_hits.fetch_add(ranking.probed as u64, Ordering::Relaxed);
+			search_data
+				.shared_data
+				.tb_hits
+				.fetch_add(ranking.probed as u64, Ordering::Relaxed);
 		}
 		search_data.root_tb = ranking.moves;
 	}
@@ -114,8 +117,17 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 		.shared_data
 		.multi_pv
 		.load(Ordering::Relaxed)
-		.min(search_data.board.generate_all_legal_moves::<AllMoves>().len())
-		.min(if search_data.root_tb.is_empty() { usize::MAX } else { search_data.root_tb.len() })
+		.min(
+			search_data
+				.board
+				.generate_all_legal_moves::<AllMoves>()
+				.len(),
+		)
+		.min(if search_data.root_tb.is_empty() {
+			usize::MAX
+		} else {
+			search_data.root_tb.len()
+		})
 		.max(1);
 	let mut prev_scores: Vec<i32> = vec![0; lines_wanted];
 	let mut depth_lines: Vec<RootMove> = Vec::with_capacity(lines_wanted);
@@ -137,7 +149,14 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 			// Search a narrow window around the last score, widening on fail high/low.
 			// Shallow depths are too noisy, so they use the full window.
 			let mut delta = params::ASP_DELTA;
-			let (mut alpha, mut beta) = if root_depth >= params::ASP_MIN_DEPTH {
+			let (mut alpha, mut beta) = if prev_score.abs() >= Score::MATE_IN_MAX {
+				// Find a faster mate - and only accept mate scores
+				if prev_score > 0 {
+					(Score::MATE_IN_MAX, prev_score + 1)
+				} else {
+					(prev_score - 1, -Score::MATE_IN_MAX)
+				}
+			} else if root_depth >= params::ASP_MIN_DEPTH {
 				(
 					(prev_score - delta).max(-Score::INF),
 					(prev_score + delta).min(Score::INF),
@@ -149,7 +168,9 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 			let score = loop {
 				let score = search::<Root>(search_data, alpha, beta, root_depth as i32, 0, false);
 
-				if score.abs() >= Score::NONE || search_data.shared_data.stop.load(Ordering::Relaxed) {
+				if score.abs() >= Score::NONE
+					|| search_data.shared_data.stop.load(Ordering::Relaxed)
+				{
 					break score;
 				}
 
@@ -315,7 +336,10 @@ fn search<Node: NodeType>(
 		&& search_data.tb_probe_in_search
 		&& let Some(wdl) = crate::tablebase::probe_wdl(&search_data.board)
 	{
-		search_data.shared_data.tb_hits.fetch_add(1, Ordering::Relaxed);
+		search_data
+			.shared_data
+			.tb_hits
+			.fetch_add(1, Ordering::Relaxed);
 		let score = crate::tablebase::tb_score(wdl, ply);
 		let bound = match wdl {
 			crate::tablebase::Wdl::Win => Bound::Lower,
@@ -343,7 +367,7 @@ fn search<Node: NodeType>(
 		}
 	}
 
-	let in_check = search_data.board.in_check();
+	let in_check: bool = search_data.board.in_check();
 
 	let static_eval = if in_check {
 		-Score::INF
@@ -369,7 +393,8 @@ fn search<Node: NodeType>(
 	let improving: bool = improvement > 0;
 
 	// IIR
-	if depth >= params::IIR_MIN_DEPTH && tt_probe.best_move == Move::NONE && (Node::PV || cut_node) {
+	if depth >= params::IIR_MIN_DEPTH && tt_probe.best_move == Move::NONE && (Node::PV || cut_node)
+	{
 		depth -= 1;
 	}
 
@@ -466,7 +491,10 @@ fn search<Node: NodeType>(
 			continue;
 		}
 		// Syzygy: at a root in the tablebases, only the best-ranked moves
-		if Node::ROOT && !search_data.root_tb.is_empty() && !search_data.root_tb.iter().any(|&(m, _)| m == mv) {
+		if Node::ROOT
+			&& !search_data.root_tb.is_empty()
+			&& !search_data.root_tb.iter().any(|&(m, _)| m == mv)
+		{
 			continue;
 		}
 
@@ -508,7 +536,10 @@ fn search<Node: NodeType>(
 				return score;
 			}
 
-			if !Node::PV && depth < params::SE_DOUBLE_DEPTH && score < singular_beta - params::SE_DOUBLE_MARGIN {
+			if !Node::PV
+				&& depth < params::SE_DOUBLE_DEPTH
+				&& score < singular_beta - params::SE_DOUBLE_MARGIN
+			{
 				se_ext = Some(2);
 			} else if score < singular_beta {
 				se_ext = Some(1);
@@ -564,7 +595,11 @@ fn search<Node: NodeType>(
 			&& !mv.is_promotion()
 			&& best_score > -Score::MATE_IN_MAX
 			&& depth <= params::QFP_MAX_DEPTH
-			&& static_eval + params::QFP_BASE + params::QFP_DEPTH_MULT * depth + hist / params::QFP_HIST_DIV <= alpha
+			&& static_eval
+				+ params::QFP_BASE
+				+ params::QFP_DEPTH_MULT * depth
+				+ hist / params::QFP_HIST_DIV
+				<= alpha
 		// TODO: Hist 3
 		{
 			picker.skip_quiets();
