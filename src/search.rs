@@ -678,7 +678,7 @@ fn search<Node: NodeType>(
 			// If the best move captures a piece, it's likely bad to not capture a piece; reduce more
 			// Will usually be the TT move
 			if tt_capture && !mv.is_capture() {
-				lmr_reductions += params::LMR_BEST_CAPTURE;
+				lmr_reductions += params::LMR_BEST_IS_CAPTURE;
 			}
 
 			lmr_reductions -=
