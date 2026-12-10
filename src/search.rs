@@ -667,6 +667,10 @@ fn search<Node: NodeType>(
 				lmr_reductions += params::LMR_CUT_NODE;
 			}
 
+			if checking {
+				lmr_reductions -= params::LMR_CHECKING;
+			}
+
 			lmr_reductions -=
 				(correction.abs() * params::LMR_CORRECTION_MULT).min(params::LMR_CORRECTION_MAX);
 
