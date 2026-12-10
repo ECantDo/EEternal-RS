@@ -465,6 +465,8 @@ fn search<Node: NodeType>(
 	let mut best_move = Move::NONE;
 	let alpha_orig = alpha;
 
+	let tt_capture = tt_probe.best_move.is_capture();
+
 	/*
 	 * Len of 32 since the average moves is ~35, and some moves in there are going to be non-quiet.
 	 *  And even less since the first 5 moves should almost always contain the best move (according
@@ -663,12 +665,20 @@ fn search<Node: NodeType>(
 				lmr_reductions -= params::LMR_TT_PV;
 			}
 
+			// Reduce more when it is a cut node
 			if cut_node {
 				lmr_reductions += params::LMR_CUT_NODE;
 			}
 
+			// Reduce less when the move we give, gives check
 			if checking {
 				lmr_reductions -= params::LMR_CHECKING;
+			}
+
+			// If the best move captures a piece, it's likely bad to not capture a piece; reduce more
+			// Will usually be the TT move
+			if tt_capture && !mv.is_capture() {
+				lmr_reductions += params::LMR_BEST_CAPTURE;
 			}
 
 			lmr_reductions -=
