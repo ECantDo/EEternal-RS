@@ -14,44 +14,48 @@ all of a machine's threads); the few batches from clients too old to report it c
 
 ## Totals per iteration
 
-| Iteration | Data               | Games     | Positions  | CPU time     |
-|-----------|--------------------|-----------|------------|--------------|
-| 22        | 5k, book (running) | 0.25M     | 22M        | 47 h         |
-| 21        | 5k, book           | 0.68M     | 55M        | 149 h        |
-| 20        | 5k, book           | 4.10M     | 331M       | 1,037 h      |
-| 19        | 5k, book           | 4.51M     | 397M       | 978 h        |
-| 18        | 5k, book           | 0.50M     | 43M        | 75 h         |
-| 17        | 5k vs SF19, book   | 1.00M     | 47M        | 151 h        |
-| 16        | 5k vs SF19, book   | 1.01M     | 58M        | 199 h        |
-| 15        | 5k vs SF19, book   | 1.03M     | 61M        | 145 h        |
-| 14        | 5k vs SF19         | 0.66M     | 46M        | 101 h        |
-| 13        | 5k vs SF19         | 0.93M     | 64M        | 142 h        |
-| 12        | 5k vs SF19         | 0.93M     | 64M        | 140 h        |
-| 11        | 5k vs SF19         | 0.014M    | 0.80M      | 3.5 h        |
-| 10        | 5k                 | 0.61M     | 65M        | 58 h         |
-| 9         | 4k vs SF12         | 0.87M     | 50M        | 154 h        |
-| 8         | 2k vs Reckless     | 0.90M     | 50M        | 118 h        |
-| 7         | 2k vs SF11         | 0.97M     | 50M        | 139 h        |
-| 6         | 2.4k vs SF12       | 4.3k      | 0.25M      | 0.6 h        |
-| 5         | 5k vs SF15         | 0.81M     | 50M        | 142 h        |
-| 4         | 5k, DFRC           | 5.98M     | 601M       | 742 h        |
-| 3         | 25k                | 14.5M     | 1,500M     | 8,955 h      |
-| 2         | 5k                 | 37.4M     | 4,350M     | 5,073 h      |
-| 1         | 5k                 | 2.17M     | 262M       | 327 h        |
-| **Total** |                    | **79.8M** | **8,169M** | **18,877 h** |
+| Iteration | Data              | Games      | Positions   | CPU time     |
+|-----------|-------------------|------------|-------------|--------------|
+| 22        | 5k, book (paused) | 29.8M      | 2,577M      | 4,576 h      |
+| 21        | 5k, book          | 0.68M      | 55M         | 149 h        |
+| 20        | 5k, book          | 4.10M      | 331M        | 1,037 h      |
+| 19        | 5k, book          | 4.51M      | 397M        | 978 h        |
+| 18        | 5k, book          | 0.50M      | 43M         | 75 h         |
+| 17        | 5k vs SF19, book  | 1.00M      | 47M         | 151 h        |
+| 16        | 5k vs SF19, book  | 1.01M      | 58M         | 199 h        |
+| 15        | 5k vs SF19, book  | 1.03M      | 61M         | 145 h        |
+| 14        | 5k vs SF19        | 0.66M      | 46M         | 101 h        |
+| 13        | 5k vs SF19        | 0.93M      | 64M         | 142 h        |
+| 12        | 5k vs SF19        | 0.93M      | 64M         | 140 h        |
+| 11        | 5k vs SF19        | 0.014M     | 0.80M       | 3.5 h        |
+| 10        | 5k                | 0.61M      | 65M         | 58 h         |
+| 9         | 4k vs SF12        | 0.87M      | 50M         | 154 h        |
+| 8         | 2k vs Reckless    | 0.90M      | 50M         | 118 h        |
+| 7         | 2k vs SF11        | 0.97M      | 50M         | 139 h        |
+| 6         | 2.4k vs SF12      | 4.3k       | 0.25M       | 0.6 h        |
+| 5         | 5k vs SF15        | 0.81M      | 50M         | 142 h        |
+| 4         | 5k, DFRC          | 5.98M      | 601M        | 742 h        |
+| 3         | 25k               | 14.5M      | 1,500M      | 8,955 h      |
+| 2         | 5k                | 37.4M      | 4,350M      | 5,073 h      |
+| 1         | 5k                | 2.17M      | 262M        | 327 h        |
+| **Total** |                   | **109.3M** | **10,724M** | **23,406 h** |
 
 ## EEternalRS datagen
 
-### Iteration 22 (22M positions, in progress, as of 2026-12-03)
+### Iteration 22 (2.58B positions, paused, as of 2026-12-09)
 
 *5k self-play correcting every other move the engine overrated*
 
-| Contributor      | Games     | Positions | CPU time  |
-|------------------|-----------|-----------|-----------|
-| ECanDo           | 0.17M     | 15M       | 21 h      |
-| Stickman         | 0.065M    | 5.6M      | 16 h      |
-| CiGaming-Servers | 0.013M    | 1.2M      | 9.7 h     |
-| **Total**        | **0.25M** | **22M**   | **47 h**  |
+| Contributor      | Games     | Positions  | CPU time    |
+|------------------|-----------|------------|-------------|
+| ECanDo           | 11.9M     | 1,029M     | 1,498 h     |
+| LukeCraft2       | 5.67M     | 490M       | 441 h       |
+| Whiskey          | 5.24M     | 453M       | 595 h       |
+| Stickman         | 3.84M     | 333M       | 951 h       |
+| CiGaming-Servers | 2.55M     | 220M       | 963 h       |
+| Apple            | 0.41M     | 36M        | 49 h        |
+| LLucas           | 0.18M     | 16M        | 79 h        |
+| **Total**        | **29.8M** | **2,577M** | **4,576 h** |
 
 ### Iteration 21 (55M positions, 2026-12-03)
 
