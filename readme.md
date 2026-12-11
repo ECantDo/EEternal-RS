@@ -19,6 +19,7 @@ Qiles Corey, from the
 - [x] Get to 3000 Elo in self testing
 - [ ] Get to 3600 Elo in self testing
 - [ ] Get to 3600 Elo on the CCRL Blitz rating list
+- [x] Get to 3600 Elo during estimated Blitz gauntlets
 - [x] Implement **LazySMP** (properly)
 - [x] Implement **Syzygy** tablebase support
 - [ ] Implement **MultiPV** to see more good lines from the engine
