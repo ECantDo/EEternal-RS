@@ -22,8 +22,31 @@ still likely come later in the game.
 The third and last method: Game replay - if you have ever done like a [Chess.com](https://chess.com) game analysis, or
 with [En-Croissant](https://encroissant.org/), the engine replayed games from the existing database. Now whenever the
 engine found positions where the next move played in the game did not match the re-analyzed games, the re-evaluated next
-move was mined, and put into an "opening" book. This method has yet to be properly tested with the larger nets since I
-am/was working on figuring out if the second method works.
+move was mined, and put into an "opening" book. This method hasn't been tested yet (no datagen has been run from it),
+since I am/was working on figuring out if the second method works.
+
+## What came before: the branch book
+
+Before mining for mistakes, I tried plain exploration. I took branch points from old games (iterations 12–14): half
+where the evaluation was roughly equal and half where one side was ahead by 50–1000 cp. From each one, every reasonable
+move (within 15% expected score of the best, up to 10 per position) became its own line in a book. None of this looked
+at whether the engine was wrong; it just picked positions by evaluation and explored them.
+
+The first time (iteration 17), those lines were played against Stockfish 19, and it went badly: trained on its own it
+lost 74.5 Elo ([0492](./sprt_results_citations/mined_corrections_sprts.md#0492)), mixed in it lost 5.0
+([0493](./sprt_results_citations/mined_corrections_sprts.md#0493)), and as a fine-tune it lost 13.6
+([0494](./sprt_results_citations/mined_corrections_sprts.md#0494)). My best guess is that a 15%
+window near equal positions still lets in real mistakes, and Stockfish punished every one of them, so the data was
+mostly the engine losing.
+
+The second time (iteration 18), the same book was played as **self-play**, and that worked: at 25% of the data it gained
++16.1 ± 10.0 ([0496](./sprt_results_citations/mined_corrections_sprts.md#0496)), confirmed at +10.0 ± 6.9
+([0501](./sprt_results_citations/mined_corrections_sprts.md#0501)), on 64 HL nets with the same total amount of data as
+the net it was tested against. At 50%, with the total still the same, the gain was gone
+([0500](./sprt_results_citations/mined_corrections_sprts.md#0500), +0.3 ± 3.8).
+
+That result is what got me to the mining: if exploring from random-ish positions helped, exploring from the positions
+where the engine was actually wrong should help more.
 
 ## Mining the self-play
 
@@ -42,8 +65,8 @@ method.
 And lastly, the **Over**/**Under** methods; these two methods are basically exactly the same the only difference is that
 Over is where the engine liked the position too much, where Under is where it doesn't like it enough. Both look at the
 game result, and at each position in the game, if there is a position that is evaluated too highly (or too low, for
-Under), it becomes
-a book start: the game starts at that position and is forced to play at least one move that wasn't played originally (up
+Under), it becomes a book start: the game starts at that position and is forced to play at least one move that wasn't
+played originally (up
 to 4 candidates within 10% of the best move), then plays out as self-play. Critically, those alternative moves are still
 ones the engine rates as "good", so it explores different paths instead of just blundering.
 
@@ -80,17 +103,18 @@ was due to the very little amount of data that I was working with to begin with.
 Looking at tests 0502–0506, all of the Elo gains were not above 5 points; and all of those SPRTs needed more than
 10,000 games to figure that out - not a decisive indication if you ask me. Specifically, looking at adding iteration 22
 into the mix, to get a roughly 25% data distribution (same as 501), it seems like just the fact that I had more data was
-giving better results rather than anything about the data. I would have expected to see a bigger Elo difference if it
+giving better results rather than anything about the data. I never ran a same-size control without the mined
+data though, so I can't say that for sure. I would have expected to see a bigger Elo difference if it
 had made a bigger change.
 
 Part of the reason why I believe that test 0501 showed the biggest Elo change is that it was mixing in "exploration"
-data, showing it where the position was worse; however, with the much larger data sets being added,
+data, showing it more of the positions it could reach; however, with the much larger data sets being added,
 those explorations that it was trying to make were already being found in different games.
 
 I don't have any specific data to back up this explanation, however, I feel like it does make sense due to the data I do
 have showing that with less overall data, it worked decently. This strategy should show some promise for anyone trying
 to train a relatively small NNUE; or where the time cost of generating the
-data is very high and having more targeted data towards weaknesses is better.
+data is very high and having more varied, exploration data is better.
 
 ## Other ways around it
 

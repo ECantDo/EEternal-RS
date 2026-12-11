@@ -1,7 +1,81 @@
 # Mined Corrections
 
-this data: **Over**, ****
-This is a list of full SPRT results relating to the [**Mined Corrections**](./mined_corrections_sprts.md) write up.
+This is a list of full SPRT results relating to the [**Mined Corrections**](../mined_corrections.md) write up.
+
+---
+
+## 0492
+
+```text
+EEternalRS 0.3.7 vsexp sf19branch vs EEternalRS 0.3.7 vsexp sf19 [5f57d97 vs 5f57d97]
+200,000 nodes, 16 MB hash, bounds [0, 5]
+Exploration book (branch points from 12-14, half near 0, half 50-1000; every non-blunder move within 15% expected score 
+as its own line): SF19branch (iteration 17 alone) vs the SF19 arm (12-14). 64-hidden nets, 10 SB. Fixed 200k nodes, 2000 
+games
+
+Games: 2008  (W 438, L 862, D 708)
+nbPairs: 1004
+Elo: -74.48 ± 10.57
+nElo: -110.39 ± 15.20
+Ptnml: [128, 336, 397, 118, 25]
+LLR: -11.10 (-2.94, 2.94)
+```
+
+---
+
+## 0493
+
+```text
+EEternalRS 0.3.7 vsexp sf19branchmix vs EEternalRS 0.3.7 vsexp sf19 [5f57d97 vs 5f57d97]
+200,000 nodes, 16 MB hash, bounds [0, 5]
+Exploration book (branch points from 12-14, half near 0, half 50-1000; every non-blunder move within 15% expected score 
+as its own line): SF19branchmix (iteration 118: all of 17 + a 12-14 sample, same size as 12-14) vs the SF19 arm (12-14). 
+64-hidden nets, 10 SB. Fixed 200k nodes, 2000 games
+
+Games: 2002  (W 589, L 618, D 795)
+nbPairs: 1001
+Elo: -5.03 ± 9.73
+nElo: -7.87 ± 15.22
+Ptnml: [43, 248, 452, 211, 47]
+LLR: -1.52 (-2.94, 2.94)
+```
+
+---
+
+## 0494
+
+```text
+EEternalRS 0.3.7 vsexp sf19ftbranch vs EEternalRS 0.3.7 vsexp sf19ftctrl [5f57d97 vs 5f57d97]
+200,000 nodes, 16 MB hash, bounds [0, 5]
+Exploration book as a fine-tune: the SF19 net (64 hidden, 12-14, 10 SB) fine-tuned 2 SB (RESUME sb10, JIGGLE=1, WDL 0.5) 
+on iteration 17 (branch book) vs the same fine-tune on 12-14. Fixed 200k nodes. SPRT [0, 5].
+
+Games: 1718  (W 459, L 526, D 733)
+nbPairs: 859
+Elo: -13.56 ± 10.04
+nElo: -22.20 ± 16.43
+Ptnml: [37, 218, 406, 171, 27]
+LLR: -3.02 (-2.94, 2.94) (failed)
+```
+
+---
+
+## 0496
+
+```text
+EEternalRS 0.3.7 vsexp sf19selfmix vs EEternalRS 0.3.7 vsexp sf19 [5f57d97 vs 5f57d97]
+200,000 nodes, 16 MB hash, bounds [0, 5]
+Exploration book as SELF-PLAY (same book as 0493, EEternal vs itself, both sides scored): SF19selfmix (iteration 119: 
+all of 18 + a 12-14 sample, same size as 12-14) vs the SF19 arm (12-14). 64-hidden nets, 10 SB. Fixed 200k nodes, 2000 
+games
+
+Games: 2008  (W 642, L 549, D 817)
+nbPairs: 1004
+Elo: 16.10 ± 9.96
+nElo: 24.61 ± 15.20
+Ptnml: [42, 200, 446, 255, 61]
+LLR: 2.62 (-2.94, 2.94)
+```
 
 ---
 
