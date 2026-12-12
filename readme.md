@@ -22,7 +22,7 @@ Qiles Corey, from the
 - [x] Get to 3600 Elo during estimated Blitz gauntlets
 - [x] Implement **LazySMP** (properly)
 - [x] Implement **Syzygy** tablebase support
-- [ ] Implement **MultiPV** to see more good lines from the engine
+- [x] Implement **MultiPV** to see more good lines from the engine
 - [x] Implement an improved **Multi-layer NNUE** (with threat inputs, in 0.3.9)
 - [ ] Find who to pester to get my engine on the CCRL list (and get on the list(s))
 - [x] Beat Stockfish 10 in Chess960
@@ -93,18 +93,18 @@ On 1 thread, expect about 0.3.0's rating.
 ## Approx CCRL Blitz Elo
 
 Time control: `60+0.5` (60 seconds, plus 0.5 seconds per move), 128MB hash, 3-4-5 piece Syzygy tablebases, closer to
-CCRL's own conditions. Versions before 0.3.9 were tested at `60+0.1` without tablebases.
+CCRL's own conditions. Versions before 0.3.9 were tested at `60+0.1` (accidentally) without tablebases.
 
 | Version                                                               | Approx Elo\*            | Games | Opponents | Opponent Elo | Results                            |
 |-----------------------------------------------------------------------|-------------------------|-------|-----------|--------------|------------------------------------|
-| [0.4.0](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.4.0)   | **3631 +/- 17**         | 1154  | 18        | 3219 to 3655 | [games](docs/ccrl_results.md#040)  |
-| [0.3.9](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.9)   | **3610 +/- 16**         | 1152  | 18        | 3219 to 3655 | [games](docs/ccrl_results.md#039)  |
-| [0.3.0](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.0)   | **3532 +/- 15**         | 1216  | 9         | 3377 to 3525 | [games](docs/ccrl_results.md#030)  |
-| [0.2.6](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.2.6)   | **3544 +/- 15**         | 1856  | 9         | 3094 to 3511 | [games](docs/ccrl_results.md#026)  |
-| [0.2.1](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.2.1)   | **3400 +/- 20**         | 799   | 5         | 3094 to 3419 | [games](docs/ccrl_results.md#021)  |
-| [0.2.0](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.2.0)   | **3388 +/- 19** \[#144] | 1000  | 5         | 3094 to 3419 | [games](docs/ccrl_results.md#020)  |
-| [0.1.13](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.1.13) | **3344 +/- 21** \[#155] | 800   | 5         | 3094 to 3419 | [games](docs/ccrl_results.md#0113) |
-| [0.1.1](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.1.1)   | **2943 +/- 18** \[#257] | 1200  | 4         | 2739 to 2934 | [games](docs/ccrl_results.md#011)  |
+| [0.4.0](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.4.0)   | **3631 +/- 17** \[#73]  | 1154  | 18        | 3219 to 3655 | [games](docs/ccrl_results.md#040)  |
+| [0.3.9](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.9)   | **3610 +/- 16** \[#79]  | 1152  | 18        | 3219 to 3655 | [games](docs/ccrl_results.md#039)  |
+| [0.3.0](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.0)   | **3532 +/- 15** \[#107] | 1216  | 9         | 3377 to 3525 | [games](docs/ccrl_results.md#030)  |
+| [0.2.6](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.2.6)   | **3544 +/- 15** \[#98]  | 1856  | 9         | 3094 to 3511 | [games](docs/ccrl_results.md#026)  |
+| [0.2.1](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.2.1)   | **3400 +/- 20** \[#156] | 799   | 5         | 3094 to 3419 | [games](docs/ccrl_results.md#021)  |
+| [0.2.0](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.2.0)   | **3388 +/- 19** \[#163] | 1000  | 5         | 3094 to 3419 | [games](docs/ccrl_results.md#020)  |
+| [0.1.13](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.1.13) | **3344 +/- 21** \[#178] | 800   | 5         | 3094 to 3419 | [games](docs/ccrl_results.md#0113) |
+| [0.1.1](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.1.1)   | **2943 +/- 18** \[#324] | 1200  | 4         | 2739 to 2934 | [games](docs/ccrl_results.md#011)  |
 
 [Read more about CCRL Testing](docs/elo_calculation.md#ccrl-testing)
 
@@ -118,10 +118,11 @@ The CCRL FRC conditions, scaled to this machine (about twice as fast as their i7
 in 60 seconds, then another 60 seconds for the next 40), 256MB hash, 1 thread, no opening book (random Chess960 start
 positions, each played with both colours), no tablebases.
 
-| Version | Approx Elo      | Games | Opponent     | Opponent Elo | W / L / D       |
-|---------|-----------------|-------|--------------|--------------|-----------------|
-| 0.3.2   | **3788 +/- 16** | 1000  | Stockfish 10 | 3740         | 327 / 191 / 482 |
-| 0.3.1   | **3664 +/- 33** | 256   | Stockfish 10 | 3740         | 49 / 104 / 103  |
+| Version | Approx Elo      | Games | Opponent           | Opponent Elo   | W / L / D       |
+|---------|-----------------|-------|--------------------|----------------|-----------------|
+| 0.3.9   | **3875 +/- 28** | 388   | Stockfish 10/12/14 | 3740/3790/3910 |                 |
+| 0.3.2   | **3788 +/- 16** | 1000  | Stockfish 10       | 3740           | 327 / 191 / 482 |
+| 0.3.1   | **3664 +/- 33** | 256   | Stockfish 10       | 3740           | 49 / 104 / 103  |
 
 ---
 
@@ -172,7 +173,7 @@ positions, each played with both colours), no tablebases.
 | 0.3.6          | [Correction history](https://www.chessprogramming.org/Static_Evaluation_Correction_History) for non-pawn pieces: alongside the pawn table, each side's non-pawn pieces get their own hash key, both indexing one shared table, and all three corrections are summed into the static eval. Also quiet history in [futility pruning](https://www.chessprogramming.org/Futility_Pruning): a quiet move's history widens or narrows its margin. SPRTs: non-pawn correction history **+10.7 +/- 7.3** (2406 games), futility history **+7.9 +/- 5.8** (3474 games). Per-colour non-pawn tables (-3.8 +/- 6.3), capture history in LMR (+0.2 +/- 3.8) and in SEE pruning (-7.8 +/- 8.1) failed and are off.                                                                                                                                                            |
 | 0.3.8          | [TT-PV](https://www.chessprogramming.org/Transposition_Table): each TT entry remembers whether its position was ever on the PV, and late moves at those nodes are reduced less. Also a new small net: the 512 net trained further on games from a kings-centre book (EEternal vs Stockfish 19 from positions where its king got stuck in the centre with queens on). SPRTs: TT-PV **+3.1 +/- 3.9** (7938 games, passed by hand), small net **+6.9 +/- 5.2** (5754 games, small net only). QS move-count pruning (-4.7 +/- 6.7) and no pruning of checking moves (-4.9 +/- 6.9) failed and are off.                                                                                                                                                                                                                                                               |
 | 0.3.9          | [Multi-layer NNUE](https://www.chessprogramming.org/NNUE) with threat inputs: the accumulator gets a second set of inputs for which piece attacks which (attacker, square, attacked piece, square), then a pairwise activation and 16 -> 32 -> 1 hidden layers in 8 stacks picked by piece count. Both nets were retrained this way. SPRTs: small net **+18.3 +/- 9.9** at 10+0.1 (1410 games; **+126** at fixed nodes), big net **-0.9 +/- 5.4** at 10+0.1 (5114 games; **+174** at fixed nodes) - the new nets are much slower per node, so the big one only breaks even at 10+0.1, and should gain at longer time controls. Also [Syzygy](https://www.chessprogramming.org/Syzygy_Bases) tablebase probing, and a mate aspiration window: once a mate is found, the next iteration only looks for mate scores (**+3.5 +/- 6.1**, 3012 games, non-regression). |
-| 0.4.0          | [Late Move Reductions](https://www.chessprogramming.org/Late_Move_Reductions) refinements: one more ply of reduction at expected cut nodes and less when the eval correction is large (**+10.3 +/- 7.0**, 2474 games), less reduction for moves that give check (-3.2 +/- 3.8, 8048 games, kept), and more for quiet moves when the TT move is a capture (**+5.4 +/- 7.1**, 2328 games, non-regression); then an SPSA tune of those five terms (-0.3 +/- 3.7, 9122 games, non-regression). Released as 0.4.0 for reaching **3600+** on the estimated CCRL Blitz gauntlet (3631 +/- 17). |
+| 0.4.0          | [Late Move Reductions](https://www.chessprogramming.org/Late_Move_Reductions) refinements: one more ply of reduction at expected cut nodes and less when the eval correction is large (**+10.3 +/- 7.0**, 2474 games), less reduction for moves that give check (-3.2 +/- 3.8, 8048 games, kept), and more for quiet moves when the TT move is a capture (**+5.4 +/- 7.1**, 2328 games, non-regression); then an SPSA tune of those five terms (-0.3 +/- 3.7, 9122 games, non-regression). Released as 0.4.0 for reaching **3600+** on the estimated CCRL Blitz gauntlet (3631 +/- 17).                                                                                                                                                                                                                                                                          |
 
 **Why share *everything*?**<br>
 I am wanting to save a full history of changes that I have made, to track the Elo progression of my engine. Furthermore,
