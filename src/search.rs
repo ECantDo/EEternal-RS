@@ -422,7 +422,8 @@ fn search<Node: NodeType>(
 
 	// =============================================================================================
 	// Null move
-	if cut_node
+	if !Node::PV
+		&& cut_node
 		&& !in_check
 		&& excluded == Move::NONE
 		&& depth >= params::NMP_MIN_DEPTH
