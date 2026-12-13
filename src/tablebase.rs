@@ -97,6 +97,11 @@ unsafe extern "C" {
 		use_rule50: bool,
 		results: *mut TbRootMoves,
 	) -> i32;
+
+	fn tb_probe_dtz_impl(
+		white: u64, black: u64, kings: u64, queens: u64, rooks: u64,
+		bishops: u64, knights: u64, pawns: u64, ep: u32, turn: bool, success: *mut i32,
+	) -> i32;
 }
 
 /// Pieces (kings included) in the largest tables loaded; 0 = no tablebases. Probes only below or at this.
@@ -208,6 +213,30 @@ pub fn probe_wdl(board: &Board) -> Option<Wdl> {
 		TB_DRAW | TB_CURSED_WIN | TB_BLESSED_LOSS => Some(Wdl::Draw),
 		_ => None, // TB_RESULT_FAILED
 	}
+}
+
+/// DTZ in plies, side to move's view: > 0 win, < 0 loss, 0 draw, -1 = mated. Can be one ply short.
+/// |n| > 100 means the 50-move rule turns it into a draw. None if a table is missing.
+#[cfg(syzygy)]
+pub fn probe_dtz(board: &Board) -> Option<i32> {
+	if !in_range(board) {
+		return None;
+	}
+	let p = Position::of(board);
+	let mut ok = 0;
+	// SAFETY: plain values in; Fathom's probes are thread safe after init
+	let v = unsafe {
+		tb_probe_dtz_impl(
+			p.white, p.black, p.kings, p.queens, p.rooks, p.bishops, p.knights, p.pawns, p.ep,
+			p.white_to_move, &mut ok,
+		)
+	};
+	(ok != 0).then_some(v)
+}
+
+#[cfg(not(syzygy))]
+pub fn probe_dtz(_board: &Board) -> Option<i32> {
+	None
 }
 
 /// A tablebase win/loss score `ply` plies from the root, side to move's view: inside (TB_WIN_IN_MAX, TB_WIN],
