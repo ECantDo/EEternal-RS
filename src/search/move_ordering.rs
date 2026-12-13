@@ -1,9 +1,8 @@
-use crate::board::generate_moves::{CapturesOnly, QuietsOnly};
-use crate::history::noisy_key;
-use crate::types::move_list::MoveEntry;
 use crate::{
 	search::search_types::SearchData,
-	types::{move_list::MoveList, moves::Move},
+	types::{move_list::{MoveList, MoveEntry}, moves::Move},
+	history::noisy_key,
+	board::generate_moves::{CapturesOnly, QuietsOnly}
 };
 
 pub struct OrderedMoves<'a> {
@@ -329,10 +328,11 @@ impl MovePicker {
 #[cfg(test)]
 mod tests {
 	use super::MovePicker;
-	use crate::board::Board;
-	use crate::board::generate_moves::AllMoves;
-	use crate::search::search_types::{SearchData, SharedData};
-	use crate::types::moves::Move;
+	use crate::{
+		board::{Board, generate_moves::AllMoves, make_move::UpdateThreats},
+		search::search_types::{SearchData, SharedData},
+		types::moves::Move,
+	};
 	use std::sync::Arc;
 
 	const FENS: &[&str] = &[
@@ -400,7 +400,7 @@ mod tests {
 					}
 					assert_eq!(seen.len(), legal.len(), "picker missed moves, {board}");
 
-					board.make_move(pick(next_rand()));
+					board.make_move::<UpdateThreats>(pick(next_rand()));
 				}
 			}
 		}

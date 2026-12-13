@@ -1,7 +1,7 @@
 use crate::platform::Instant;
 use crate::threads::ThreadPool;
 use crate::{
-	board::{Board, generate_moves::AllMoves},
+	board::{Board, generate_moves::AllMoves, make_move::UpdateThreats},
 	search::search_types::SharedData,
 	settings::Settings,
 	time_manager::{Limits, TimeManager},
@@ -329,7 +329,7 @@ fn handle_position(board: &mut Board, rest: &str, chess960: bool) {
 	if let Some(moves_str) = moves_part {
 		for mv_str in moves_str.split_whitespace() {
 			match parse_uci_move(board, mv_str) {
-				Some(move_entry) => board.make_move(move_entry.mv()),
+				Some(move_entry) => board.make_move::<UpdateThreats>(move_entry.mv()),
 				None => crate::errln!("illegal/unrecognized move: {mv_str}"),
 			}
 		}

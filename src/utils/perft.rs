@@ -1,5 +1,5 @@
 use crate::board::{Board, generate_moves::*};
-
+use crate::board::make_move::{DontUpdateThreats, UpdateThreats};
 use crate::platform::Instant;
 
 struct PerftInputs {
@@ -68,7 +68,7 @@ impl Board {
 
 		let mut nodes = 0;
 		for move_entry in &ml {
-			self.make_move(move_entry.mv());
+			self.make_move::<UpdateThreats>(move_entry.mv());
 			nodes += self.perft_bulk(depth - 1);
 			self.undo_move(move_entry.mv());
 		}
@@ -83,7 +83,7 @@ impl Board {
 
 		let mut nodes = 0;
 		for move_entry in &ml {
-			self.make_move(move_entry.mv());
+			self.make_move::<UpdateThreats>(move_entry.mv());
 			nodes += self.perft(depth - 1);
 			self.undo_move(move_entry.mv());
 		}

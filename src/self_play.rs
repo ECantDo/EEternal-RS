@@ -40,7 +40,7 @@ use viriformat::{
 };
 
 use crate::{
-	board::{Board, generate_moves::AllMoves},
+	board::{Board, generate_moves::AllMoves, make_move::UpdateThreats},
 	types::piece::PieceType,
 	nnue::NetSize,
 	search::{
@@ -329,7 +329,7 @@ fn random_opening(
 			"viriformat rejected {}",
 			mv.to_uci()
 		);
-		board.make_move(mv);
+		board.make_move::<UpdateThreats>(mv);
 	}
 
 	if legal_moves(&board).is_empty() {
@@ -391,7 +391,7 @@ fn play_game(
 			});
 			viri.make_move_simple(viri_mv);
 		}
-		board.make_move(mv);
+		board.make_move::<UpdateThreats>(mv);
 
 		// Adjudication. A mate score isn't trained on (the filter drops it), so once both sides' searches agree on the
 		// mate the game ends there instead of playing it out. No "is winning" adjudication: a won position is played on
@@ -605,7 +605,7 @@ fn worker(
 						"viriformat rejected branch move {}",
 						sibling.to_uci()
 					);
-					board.make_move(sibling);
+					board.make_move::<UpdateThreats>(sibling);
 					for search_data in &mut searchers {
 						search_data.reset_for_new_game();
 						Arc::get_mut(&mut search_data.shared_data)

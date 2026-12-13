@@ -23,8 +23,9 @@ impl Board {
 			// The rook gives the only possible direct check. The king leaving its square can
 			// also uncover one of our sliders along the back rank (Chess960).
 			let (rook_from, rook_to) = self.castling_rook_squares(us, mv.flag());
-			let occ_after =
-				(occ ^ from_bb ^ rook_from.to_bitboard()) | to.to_bitboard() | rook_to.to_bitboard();
+			let occ_after = (occ ^ from_bb ^ rook_from.to_bitboard())
+				| to.to_bitboard()
+				| rook_to.to_bitboard();
 			return get_rook_attacks(rook_to, occ_after).contains(ksq)
 				|| self.slider_sees_king(ksq, occ_after, from_bb | rook_from.to_bitboard());
 		}
@@ -76,8 +77,7 @@ impl Board {
 
 #[cfg(test)]
 mod tests {
-	use crate::board::Board;
-	use crate::board::generate_moves::AllMoves;
+	use crate::board::{Board, generate_moves::AllMoves, make_move::UpdateThreats};
 
 	const FENS: &[&str] = &[
 		"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -125,7 +125,7 @@ mod tests {
 					for entry in &moves {
 						let mv = entry.mv();
 						let predicted = board.is_checking_move(mv);
-						board.make_move(mv);
+						board.make_move::<UpdateThreats>(mv);
 						let actual = board.in_check();
 						board.undo_move(mv);
 						assert_eq!(predicted, actual, "{} in {board}", board.move_to_uci(mv));
@@ -136,7 +136,7 @@ mod tests {
 					seed ^= seed << 13;
 					seed ^= seed >> 7;
 					seed ^= seed << 17;
-					board.make_move(moves.get((seed % moves.len() as u64) as usize).mv());
+					board.make_move::<UpdateThreats>(moves.get((seed % moves.len() as u64) as usize).mv());
 				}
 			}
 		}

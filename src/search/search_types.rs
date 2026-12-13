@@ -1,20 +1,24 @@
 mod search_stack;
 pub use search_stack::SearchStack;
 
-use crate::history::{ContinuationHistory, CorrectionHistory};
-use crate::params;
-use crate::settings::Settings;
-use crate::types::color::Color;
-use crate::types::piece::{Piece, PieceType};
-use crate::types::score::ScoreType;
-use crate::types::square::Square;
 use crate::{
-	board::Board,
+	board::{Board, make_move::UpdateThreats},
+	history::{ContinuationHistory, CorrectionHistory},
 	history::{NoisyHistory, QuietHistory},
 	nnue::NNUE,
+	params,
+	settings::Settings,
 	time_manager::Limits,
 	time_manager::TimeManager,
-	types::{MAX_PLY, moves::Move, score::Score, tt::TranspositionTable},
+	types::{
+		MAX_PLY,
+		color::Color,
+		moves::Move,
+		piece::{Piece, PieceType},
+		score::{Score, ScoreType},
+		square::Square,
+		tt::TranspositionTable,
+	},
 };
 use std::sync::{
 	Arc, LazyLock,
@@ -220,7 +224,7 @@ impl SearchData {
 
 	pub fn make_move(&mut self, mv: Move) {
 		self.nnue.push(mv, &self.board);
-		self.board.make_move(mv);
+		self.board.make_move::<UpdateThreats>(mv);
 	}
 
 	pub fn undo_move(&mut self, mv: Move) {
@@ -269,11 +273,12 @@ impl SearchData {
 				.continuation_history
 				.get(p1.moved_piece, p1.moved_to, piece, mv.to()) as i32
 				* params::CONTHIST_WEIGHT1_MULT
-				/ 256 + self
-			.continuation_history
-			.get(p2.moved_piece, p2.moved_to, piece, mv.to()) as i32
-			* params::CONTHIST_WEIGHT2_MULT
-			/ 256
+				/ 256
+			+ self
+				.continuation_history
+				.get(p2.moved_piece, p2.moved_to, piece, mv.to()) as i32
+				* params::CONTHIST_WEIGHT2_MULT
+				/ 256
 	}
 
 	pub fn to_uci_info(&self) -> String {
@@ -297,7 +302,11 @@ impl SearchData {
 		));
 
 		// Root in the tablebases: the tables' score for the move unless the search found a mate
-		let tb_score = self.root_tb.iter().find(|(m, _)| *m == line.mv).map(|&(_, s)| s);
+		let tb_score = self
+			.root_tb
+			.iter()
+			.find(|(m, _)| *m == line.mv)
+			.map(|&(_, s)| s);
 		let score = match tb_score {
 			Some(s) if line.score.abs() < Score::MATE_IN_MAX => s,
 			_ => line.score,
@@ -331,7 +340,10 @@ impl SearchData {
 
 		uci_out.push_str(&format!("hashfull {} ", self.shared_data.tt.hashfull()));
 
-		uci_out.push_str(&format!("tbhits {} ", self.shared_data.tb_hits.load(Ordering::Relaxed)));
+		uci_out.push_str(&format!(
+			"tbhits {} ",
+			self.shared_data.tb_hits.load(Ordering::Relaxed)
+		));
 
 		uci_out.push_str(&format!("pv {}", self.board.move_to_uci(line.mv)));
 		for mv in line.pv.line() {

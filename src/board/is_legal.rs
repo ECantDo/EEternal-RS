@@ -159,9 +159,14 @@ impl Board {
 
 #[cfg(test)]
 mod tests {
-	use crate::board::Board;
-	use crate::board::generate_moves::{AllMoves, CapturesOnly, QuietsOnly};
-	use crate::types::moves::Move;
+	use crate::{
+		board::{
+			Board,
+			generate_moves::{AllMoves, CapturesOnly, QuietsOnly},
+			make_move::UpdateThreats,
+		},
+		types::moves::Move,
+	};
 
 	const FENS: &[&str] = &[
 		"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -239,7 +244,9 @@ mod tests {
 					seed ^= seed << 13;
 					seed ^= seed >> 7;
 					seed ^= seed << 17;
-					board.make_move(moves.get((seed % moves.len() as u64) as usize).mv());
+					board.make_move::<UpdateThreats>(
+						moves.get((seed % moves.len() as u64) as usize).mv(),
+					);
 				}
 			}
 		}

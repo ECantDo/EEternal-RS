@@ -2562,6 +2562,7 @@ mod tests {
 		square::Square,
 	};
 	use std::sync::Mutex;
+	use crate::board::make_move::UpdateThreats;
 
 	/// The active net is a global; tests that change it take this so they don't race
 	static NET_LOCK: Mutex<()> = Mutex::new(());
@@ -2715,7 +2716,7 @@ mod tests {
 						let delta = MoveDelta::new(mv, &board);
 						refreshes += delta.needs_refresh() as usize;
 						net.push(delta);
-						board.make_move(mv);
+						board.make_move::<UpdateThreats>(mv);
 						played.push(mv);
 					}
 					if next(&mut seed) % 3 == 0 {

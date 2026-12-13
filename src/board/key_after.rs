@@ -54,19 +54,33 @@ impl Board {
 
 #[cfg(test)]
 mod tests {
-	use crate::board::Board;
-	use crate::board::generate_moves::AllMoves;
+	use crate::board::{Board, generate_moves::AllMoves, make_move::UpdateThreats};
 
 	/// Every node of perft trees: `key_after` must equal the key after `make_move`.
 	#[test]
 	fn matches_make_move() {
 		const PERFT: &[(&str, u32)] = &[
-			("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 4),
-			("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 3),
+			(
+				"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+				4,
+			),
+			(
+				"r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+				3,
+			),
 			("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 5),
-			("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 3),
-			("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", 3),
-			("bqnb1rkr/pp3ppp/3ppn2/2p5/5P2/P2P4/NPP1P1PP/BQ1BNRKR w HFhf - 2 9", 3),
+			(
+				"r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+				3,
+			),
+			(
+				"rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+				3,
+			),
+			(
+				"bqnb1rkr/pp3ppp/3ppn2/2p5/5P2/P2P4/NPP1P1PP/BQ1BNRKR w HFhf - 2 9",
+				3,
+			),
 			("1r2k1r1/pppppppp/8/8/8/8/PPPPPPPP/1R2K1R1 w GBgb - 0 1", 3),
 			("nrk3rn/8/8/8/8/8/8/NRK3RN w GBgb - 0 1", 3),
 		];
@@ -76,7 +90,7 @@ mod tests {
 			for entry in &moves {
 				let mv = entry.mv();
 				let predicted = board.key_after(mv);
-				board.make_move(mv);
+				board.make_move::<UpdateThreats>(mv);
 				assert_eq!(predicted, board.hash(), "{} into {}", mv.to_uci(), board);
 				*count += 1;
 				if depth > 1 {
