@@ -838,8 +838,15 @@ static void free_tb_entry(struct BaseEntry *be)
   }
 }
 
+#if defined(TB_BLOCK_MAP) && defined(DECOMP64)
+static uint32_t bm_gen = 1;   // block map cache generation: bumped by tb_init, as old pointers may be reused
+#endif
+
 bool tb_init(const char *path)
 {
+#if defined(TB_BLOCK_MAP) && defined(DECOMP64)
+  bm_gen++;
+#endif
   if (!initialized) {
     init_indices();
     king_attacks_init();
@@ -1633,6 +1640,65 @@ static bool init_table(struct BaseEntry *be, const char *str, int type)
   return true;
 }
 
+#if defined(TB_BLOCK_MAP) && defined(DECOMP64)
+/*
+ * EEternal: per-thread cache of block maps. A block packs ~100-250 symbols; finding a value means walking them from
+ * the start. The map keeps each symbol and the last value index it covers, so a probe binary-searches instead.
+ */
+#define BM_SLOTS 512
+#define BM_MAXSYM 512
+typedef struct {
+  const struct PairsData *d;
+  uint32_t block;
+  uint32_t gen;
+  uint16_t n;                 // symbols in the block; 0 = too many to map
+  uint16_t sym[BM_MAXSYM];
+  uint16_t last[BM_MAXSYM];   // last value index (in the block) each symbol covers
+} BlockMap;
+static _Thread_local BlockMap bm_cache[BM_SLOTS];
+
+static BlockMap *block_map(const struct PairsData *d, uint32_t block)
+{
+  uint64_t h = ((uint64_t)(uintptr_t)d ^ ((uint64_t)block * 0x9E3779B97F4A7C15ull));
+  BlockMap *bm = &bm_cache[(h ^ (h >> 29)) & (BM_SLOTS - 1)];
+  if (bm->d == d && bm->block == block && bm->gen == bm_gen)
+    return bm->n ? bm : NULL;
+
+  bm->d = d;
+  bm->block = block;
+  bm->gen = bm_gen;
+  bm->n = 0;
+  uint32_t *ptr = (uint32_t *)(d->data + ((size_t)block << d->blockSize));
+  int m = d->minLen;
+  uint16_t *offset = d->offset;
+  uint64_t *base = d->base - m;
+  uint8_t *symLen = d->symLen;
+  uint64_t code = from_be_u64(*(uint64_t *)ptr);
+  ptr += 2;
+  uint32_t bitCnt = 0;
+  int values = d->sizeTable[block] + 1, covered = 0, n = 0;
+  while (covered < values) {
+    if (n == BM_MAXSYM)
+      return NULL;
+    int l = m;
+    while (code < base[l]) l++;
+    uint32_t sym = from_le_u16(offset[l]) + (uint32_t)((code - base[l]) >> (64 - l));
+    covered += symLen[sym] + 1;
+    bm->sym[n] = (uint16_t)sym;
+    bm->last[n] = (uint16_t)(covered - 1);
+    n++;
+    code <<= l;
+    bitCnt += l;
+    if (bitCnt >= 32) {
+      bitCnt -= 32;
+      code |= (uint64_t)from_be_u32(*ptr++) << bitCnt;
+    }
+  }
+  bm->n = (uint16_t)n;
+  return bm;
+}
+#endif
+
 static uint8_t *decompress_pairs(struct PairsData *d, size_t idx)
 {
   if (!d->idxBits)
@@ -1661,6 +1727,22 @@ static uint8_t *decompress_pairs(struct PairsData *d, size_t idx)
   uint64_t *base = d->base - m;
   uint8_t *symLen = d->symLen;
   uint32_t sym, bitCnt;
+
+#if defined(TB_BLOCK_MAP) && defined(DECOMP64)
+  {
+    BlockMap *bm = block_map(d, block);
+    if (bm) {
+      int lo = 0, hi = bm->n - 1;
+      while (lo < hi) {
+        int mid = (lo + hi) >> 1;
+        if (bm->last[mid] < litIdx) lo = mid + 1; else hi = mid;
+      }
+      sym = bm->sym[lo];
+      if (lo) litIdx -= bm->last[lo - 1] + 1;
+      goto expand;
+    }
+  }
+#endif
 
 #ifdef DECOMP64
   uint64_t code = from_be_u64(*(uint64_t *)ptr);
@@ -1707,6 +1789,9 @@ static uint8_t *decompress_pairs(struct PairsData *d, size_t idx)
     next <<= l;
     bitCnt -= l;
   }
+#endif
+#if defined(TB_BLOCK_MAP) && defined(DECOMP64)
+expand:;
 #endif
   uint8_t *symPat = d->symPat;
   while (symLen[sym] != 0) {

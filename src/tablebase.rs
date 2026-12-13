@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::board::Board;
 use crate::board::generate_moves::AllMoves;
+use crate::types::tt::{Bound, TranspositionTable};
 use crate::types::{
 	MAX_PLY,
 	color::Color,
@@ -134,6 +135,7 @@ pub fn init(path: &str) -> usize {
 	largest
 }
 
+
 /// Pieces in the largest loaded table (0 = tablebases off)
 pub fn largest() -> usize {
 	LARGEST.load(Ordering::Relaxed)
@@ -239,6 +241,23 @@ pub fn probe_dtz(_board: &Board) -> Option<i32> {
 	None
 }
 
+/// `probe_dtz` through the shared TB cache. DTZ is stored as the score; the move field holds key bits 32..48 as an
+/// extra check (a collision could flip a win). Missing tables aren't stored, so reloads need no clearing.
+pub fn probe_dtz_cached(board: &Board, cache: &TranspositionTable) -> Option<i32> {
+	if !in_range(board) {
+		return None;
+	}
+	let key = board.hash();
+	let check = Move::from_raw((key >> 32) as u16);
+	let hit = cache.probe(key, 0, -Score::INF, Score::INF, 0);
+	if hit.bound == Bound::Exact && hit.best_move == check {
+		return Some(hit.tt_score);
+	}
+	let dtz = probe_dtz(board)?;
+	cache.store(key, check, 0, dtz, Bound::Exact, 0, false);
+	Some(dtz)
+}
+
 /// A tablebase win/loss score `ply` plies from the root, side to move's view: inside (TB_WIN_IN_MAX, TB_WIN],
 /// below every mate score, above every evaluation
 pub const fn tb_score(wdl: Wdl, ply: i32) -> i32 {
@@ -274,6 +293,49 @@ fn fathom_move(mv: Move) -> u16 {
 		0
 	};
 	(mv.to() as u16) | ((mv.from() as u16) << 6) | (promotion << 12)
+}
+
+/// Fathom's move generator (tbchess.c, TB_EXTERNAL_MOVEGEN): writes legal moves as Fathom codes to `out` and
+/// returns the count. `ep` 0 = none.
+#[cfg(syzygy)]
+#[unsafe(no_mangle)]
+pub extern "C" fn eeternal_tb_gen_moves(
+	white: u64,
+	black: u64,
+	kings: u64,
+	queens: u64,
+	rooks: u64,
+	bishops: u64,
+	knights: u64,
+	pawns: u64,
+	ep: u32,
+	white_to_move: bool,
+	captures_only: bool,
+	out: *mut u16,
+) -> u32 {
+	use crate::board::generate_moves::CapturesOnly;
+	use std::cell::RefCell;
+	use crate::types::move_list::MoveList;
+	thread_local! {
+		// Reused per thread
+		static SCRATCH: RefCell<(Board, MoveList)> = RefCell::new((Board::default(), MoveList::new()));
+	}
+	SCRATCH.with_borrow_mut(|(board, moves)| {
+		let stm = if white_to_move { Color::White } else { Color::Black };
+		let ep = if ep == 0 { Square::None } else { Square::new(ep as u8) };
+		board.load_bitboards([white, black], [pawns, knights, bishops, rooks, queens, kings], ep, stm);
+		moves.clear();
+		if captures_only {
+			board.append_legal_moves::<CapturesOnly>(moves);
+		} else {
+			board.append_legal_moves::<AllMoves>(moves);
+		}
+		for i in 0..moves.len() {
+			// SAFETY: `out` holds TB_MAX_MOVES (256), more than any position has
+			unsafe { *out.add(i) = fathom_move(moves[i].mv()) };
+		}
+		moves.len() as u32
+	})
 }
 
 /// Fathom's root score (its own scale: a pawn is 100, a win TB_VALUE_MATE - TB_MAX_MATE_PLY - 1 = 31744) in ours

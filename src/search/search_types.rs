@@ -61,6 +61,8 @@ pub struct SharedData {
 	pub multi_pv: AtomicUsize,
 	/// Syzygy probes that gave a result this search (all threads)
 	pub tb_hits: AtomicU64,
+	/// Cached DTZ probes (`tablebase::probe_dtz_cached`)
+	pub tb_cache: TranspositionTable,
 }
 
 impl SharedData {
@@ -78,6 +80,7 @@ impl SharedData {
 			show_wdl: AtomicBool::new(false),
 			multi_pv: AtomicUsize::new(1),
 			tb_hits: AtomicU64::new(0),
+			tb_cache: TranspositionTable::new(Settings::TB_CACHE_SIZE_MB),
 		}
 	}
 

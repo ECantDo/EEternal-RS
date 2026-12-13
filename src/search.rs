@@ -327,8 +327,7 @@ fn search<Node: NodeType>(
 		}
 	}
 	// ============ Tablebase mate search ============
-	// TEST: in the tables, the DTZ mate search replaces the probe below (not after the root: the root still ranks its
-	// moves with DTZ).
+	// TEST: replaces the probe below inside the tables
 	if !Node::ROOT && excluded == Move::NONE && crate::tablebase::in_range(&search_data.board) {
 		search_data
 			.shared_data

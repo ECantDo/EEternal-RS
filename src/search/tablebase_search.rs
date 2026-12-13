@@ -4,13 +4,12 @@ use crate::{
 		make_move::{DontUpdateThreats, UpdateThreats},
 	},
 	search::{NodeType, NonPV, PV, move_ordering::OrderedMoves, search_types::SearchData},
-	tablebase::{Wdl, probe_dtz, tb_score},
+	tablebase::{Wdl, probe_dtz_cached, tb_score},
 	types::{MAX_MOVES, MAX_PLY, move_list::MoveList, moves::Move, score::Score, tt::Bound},
 };
 use std::sync::atomic::Ordering;
 
-/// `known_dtz`: this position's DTZ if the caller already probed it (every node probes its children to order
-/// them), so it isn't probed twice; None = probe it here.
+/// `known_dtz`: this position's DTZ if the parent already probed it, else None
 pub(crate) fn tablebase_search<Node: NodeType>(
 	search_data: &mut SearchData,
 	mut alpha: i32,
@@ -82,7 +81,7 @@ pub(crate) fn tablebase_search<Node: NodeType>(
 		};
 	}
 
-	let Some(dtz) = known_dtz.or_else(|| probe_dtz(&search_data.board)) else {
+	let Some(dtz) = known_dtz.or_else(|| probe_dtz_cached(&search_data.board, &search_data.shared_data.tb_cache)) else {
 		return 0;
 	};
 	// whose win it is, from the side to move's view (|dtz| > 100: drawn by the 50-move rule)
@@ -91,8 +90,7 @@ pub(crate) fn tablebase_search<Node: NodeType>(
 		-100..=-1 => Wdl::Loss,
 		_ => return 0,
 	};
-	// `ply` counts from the main search's root, so it can't say whose turn it is; `wdl` does: Win at the winner's
-	// nodes, Loss at the defender's (only moves that keep the win are searched)
+	// `wdl` says whose turn it is: Win = winner, Loss = defender
 
 	// out of depth, or no mate fits in what's left -- shows this is winning
 	if depth <= 0 || dtz.abs() - 1 > depth || ply >= MAX_PLY as i32 {
@@ -103,15 +101,13 @@ pub(crate) fn tablebase_search<Node: NodeType>(
 
 	// =============================================================================================
 	// Score the moves
-	// Both sides probe every child (winner: only moves that keep the win, shortest first; defender: longest loss
-	// first, which finds the cutoffs) and hand each child its DTZ, so no position is probed twice. Skipping the
-	// defender's probes was tried: 1.8x the nps but 3.8x the nodes in KQK (2026-12-12)
+	// Defender probes too: skipping it gave 1.8x nps but 3.8x nodes (KQK)
 	let mut child_dtz = [None; MAX_MOVES];
 	for i in 0..moves.len() {
 		let mv: Move = moves[i].mv();
 
 		search_data.board.make_move::<DontUpdateThreats>(mv);
-		let dtz_probe = probe_dtz(&search_data.board);
+		let dtz_probe = probe_dtz_cached(&search_data.board, &search_data.shared_data.tb_cache);
 		search_data.board.undo_move(mv);
 		child_dtz[i] = dtz_probe;
 
@@ -163,7 +159,7 @@ pub(crate) fn tablebase_search<Node: NodeType>(
 		}
 
 		let mv = move_entry.mv();
-		// the DTZ this node probed for the child, so the child doesn't probe it again
+		// Pass the child's DTZ down
 		let known = (0..moves_len).find(|&i| moves_copy[i] == mv).and_then(|i| child_dtz[i]);
 
 		search_data.board.make_move::<UpdateThreats>(mv);
@@ -179,7 +175,7 @@ pub(crate) fn tablebase_search<Node: NodeType>(
 		}
 		search_data.board.undo_move(mv);
 		if score.abs() >= Score::NONE {
-			return score; // aborted: nothing to store
+			return score; // aborted
 		}
 		moves_searched += 1;
 

@@ -2,6 +2,8 @@ pub struct Settings;
 
 impl Settings {
 	pub const DEFAULT_TT_SIZE_MB: usize = 16;
+	/// `SharedData::tb_cache`
+	pub const TB_CACHE_SIZE_MB: usize = 16;
 	pub const TT_MIN_SIZE: usize = 1;
 	#[cfg(not(target_arch = "wasm32"))]
 	pub const TT_MAX_SIZE: usize = 16_384;
