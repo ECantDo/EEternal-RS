@@ -11,7 +11,7 @@ use crate::{
 	types::{
 		MAX_PLY,
 		moves::Move,
-		piece::Piece,
+		piece::{Piece, PieceType},
 		score::{Score, is_valid},
 		square::Square,
 		tt::Bound,
@@ -94,6 +94,8 @@ pub fn iterative_deepening<Display: DisplayOutput>(search_data: &mut SearchData)
 	// itself, so the search then stops probing; with only WDL tables it keeps probing to find the way)
 	search_data.root_tb.clear();
 	search_data.tb_probe_in_search = true;
+	// With pawns the main search plays normally; the mate search waits until they're gone
+	search_data.tb_mate_search = search_data.board.pieces(PieceType::Pawn).is_empty();
 	if let Some(ranking) =
 		crate::tablebase::rank_root(&search_data.board, search_data.board.draw_by_repetition())
 	{
@@ -327,8 +329,11 @@ fn search<Node: NodeType>(
 		}
 	}
 	// ============ Tablebase mate search ============
-	// TEST: replaces the probe below inside the tables
-	if !Node::ROOT && excluded == Move::NONE && crate::tablebase::in_range(&search_data.board) {
+	if !Node::ROOT
+		&& excluded == Move::NONE
+		&& search_data.tb_mate_search
+		&& crate::tablebase::in_range(&search_data.board)
+	{
 		search_data
 			.shared_data
 			.tb_hits
