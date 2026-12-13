@@ -46,12 +46,19 @@ fn build_fathom() {
 	if env::var("CARGO_FEATURE_SYZYGY").is_err() || wasm {
 		return;
 	}
-	cc::Build::new()
+	let mut build = cc::Build::new();
+	build
 		.file("deps/fathom/tbprobe.c")
 		.include("deps/fathom")
 		.define("TB_NO_HELPER_API", None)
 		.opt_level(3)
-		.warnings(false)
-		.compile("fathom");
+		.warnings(false);
+	// Hardware popcount when the Rust side's target CPU has it (target-cpu=native, x86-64-v2 and up): cc doesn't
+	// follow RUSTFLAGS, so without this Fathom's popcount is a libgcc software loop (__popcountdi2, ~4% of a TB search)
+	let features = env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
+	if features.split(',').any(|f| f == "popcnt") {
+		build.flag_if_supported("-mpopcnt");
+	}
+	build.compile("fathom");
 	println!("cargo:rustc-cfg=syzygy");
 }

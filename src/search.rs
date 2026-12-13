@@ -23,6 +23,7 @@ mod move_ordering;
 pub mod qsearch;
 pub mod search_types;
 pub mod see;
+pub(crate) mod tablebase_search;
 
 pub trait DisplayOutput {
 	const DISPLAY: bool;
@@ -325,6 +326,17 @@ fn search<Node: NodeType>(
 			return score;
 		}
 	}
+	// ============ Tablebase mate search ============
+	// TEST: in the tables, the DTZ mate search replaces the probe below (not after the root: the root still ranks its
+	// moves with DTZ).
+	if !Node::ROOT && excluded == Move::NONE && crate::tablebase::in_range(&search_data.board) {
+		search_data
+			.shared_data
+			.tb_hits
+			.fetch_add(1, Ordering::Relaxed);
+		return tablebase_search::tablebase_search::<Node>(search_data, alpha, beta, depth, ply, None);
+	}
+
 	// ============ Syzygy Probe ============
 	// Right after a capture or pawn move with few enough pieces left: the tables' result instead of a search.
 	// A win is a lower bound and a loss an upper bound (the score is "TB win in this many plies", a mate could still
