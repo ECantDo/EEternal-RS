@@ -15,6 +15,21 @@ use crate::{
 	},
 };
 
+pub trait MakeMoveType {
+	/// Boolean to get `make_move` to update the threats
+	const UPDATE_THREATS: bool;
+}
+
+pub struct UpdateThreats;
+impl MakeMoveType for UpdateThreats {
+	const UPDATE_THREATS: bool = true;
+}
+
+pub struct DontUpdateThreats;
+impl MakeMoveType for DontUpdateThreats {
+	const UPDATE_THREATS: bool = false;
+}
+
 impl Board {
 	// =============================================================================================
 	// Null Make Move
@@ -48,7 +63,7 @@ impl Board {
 	// Standard Make Move
 	// =============================================================================================
 
-	pub fn make_move(&mut self, mv: Move) {
+	pub fn make_move<MoveType: MakeMoveType>(&mut self, mv: Move) {
 		let from = mv.from();
 		let to = mv.to();
 		let my_piece = self.get_piece_on_square(from);
@@ -124,21 +139,26 @@ impl Board {
 		self.board_state.hash_keys.toggle_side();
 		self.half_move_number += 1;
 
-		// Refresh threats when switching moves.
-		// self.update_move_threat(mv); // The incremental is nice ; faster in perft, but ~400 k nps
-		// slower in search
-		self.refresh_piece_threats();
-		#[cfg(debug_assertions)]
-		{
-			let mut shadow = self.clone();
-			shadow.refresh_piece_threats();
-			debug_assert_eq!(
-				shadow.board_state.piece_threats, self.board_state.piece_threats,
-				"threats desync after {mv:?}"
-			);
-			debug_assert_eq!(shadow.board_state.threats_by, self.board_state.threats_by);
-			debug_assert_eq!(shadow.board_state.checkers, self.board_state.checkers);
-			debug_assert_eq!(shadow.board_state.pinned, self.board_state.pinned);
+		if MoveType::UPDATE_THREATS {
+			// Refresh threats when switching moves.
+			// self.update_move_threat(mv); // The incremental is nice ; faster in perft, but ~400 k nps
+			// slower in search
+			self.refresh_piece_threats();
+			#[cfg(debug_assertions)]
+			{
+				let mut shadow = self.clone();
+				shadow.refresh_piece_threats();
+				debug_assert_eq!(
+					shadow.board_state.piece_threats, self.board_state.piece_threats,
+					"threats desync after {mv:?}"
+				);
+				debug_assert_eq!(shadow.board_state.threats_by, self.board_state.threats_by);
+				debug_assert_eq!(shadow.board_state.checkers, self.board_state.checkers);
+				debug_assert_eq!(shadow.board_state.pinned, self.board_state.pinned);
+			}
+		} else {
+			// Refreshing the threats also updates the check info - we need to refresh the check info still
+			self.update_check_info();
 		}
 	}
 
@@ -414,7 +434,10 @@ pub fn piece_threats_of(
 	out
 }
 
-pub(crate) fn attack_fn_for(color: Color, piece_type: PieceType) -> fn(Square, Bitboard) -> Bitboard {
+pub(crate) fn attack_fn_for(
+	color: Color,
+	piece_type: PieceType,
+) -> fn(Square, Bitboard) -> Bitboard {
 	match piece_type {
 		PieceType::Pawn => {
 			if color == Color::White {

@@ -2,11 +2,11 @@ mod evaluate;
 pub mod generate_moves;
 mod is_legal;
 mod key_after;
-mod make_move;
-pub use make_move::piece_threats_of;
+pub(crate) mod make_move;
 pub(crate) use make_move::attack_fn_for;
-pub mod parse;
+pub use make_move::piece_threats_of;
 mod makes_check;
+pub mod parse;
 
 use crate::types::{
 	Rank,
