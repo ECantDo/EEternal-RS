@@ -652,6 +652,24 @@ static TbMove *add_move(TbMove *moves, bool promotes, unsigned from,
 /*
  * Generate all captures, including all underpomotions
  */
+#ifdef TB_EXTERNAL_MOVEGEN
+/* EEternal: moves come from the engine's legal generator, so no legality checks */
+extern unsigned eeternal_tb_gen_moves(uint64_t white, uint64_t black, uint64_t kings, uint64_t queens,
+    uint64_t rooks, uint64_t bishops, uint64_t knights, uint64_t pawns, unsigned ep, bool white_to_move,
+    bool captures_only, TbMove *out);
+
+static TbMove *gen_captures(const Pos *pos, TbMove *moves)
+{
+    return moves + eeternal_tb_gen_moves(pos->white, pos->black, pos->kings, pos->queens, pos->rooks,
+        pos->bishops, pos->knights, pos->pawns, pos->ep, pos->turn, true, moves);
+}
+
+static TbMove *gen_moves(const Pos *pos, TbMove *moves)
+{
+    return moves + eeternal_tb_gen_moves(pos->white, pos->black, pos->kings, pos->queens, pos->rooks,
+        pos->bishops, pos->knights, pos->pawns, pos->ep, pos->turn, false, moves);
+}
+#else
 static TbMove *gen_captures(const Pos *pos, TbMove *moves)
 {
     uint64_t occ = pos->white | pos->black;
@@ -804,6 +822,7 @@ static TbMove *gen_moves(const Pos *pos, TbMove *moves)
     }
     return moves;
 }
+#endif /* TB_EXTERNAL_MOVEGEN */
 
 /*
  * Test if the given move is an en passant capture.
@@ -999,9 +1018,13 @@ static bool do_move(Pos *pos, const Pos *pos0, TbMove move)
         pos->rule50 = 0;                // Capture
     else
         pos->rule50 = pos0->rule50 + 1; // Normal move
+#ifdef TB_EXTERNAL_MOVEGEN
+    return true;
+#else
     if (!is_legal(pos))
         return false;
     return true;
+#endif
 }
 
 static bool legal_move(const Pos *pos, TbMove move) {
@@ -1033,6 +1056,9 @@ static bool is_mate(const Pos *pos)
  */
 static TbMove *gen_legal(const Pos *pos, TbMove *moves)
 {
+#ifdef TB_EXTERNAL_MOVEGEN
+  return gen_moves(pos, moves);
+#endif
   TbMove pl_moves[TB_MAX_MOVES];
   TbMove *end = gen_moves(pos, pl_moves);
   TbMove *results = moves;

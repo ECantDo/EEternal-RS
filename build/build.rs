@@ -51,10 +51,13 @@ fn build_fathom() {
 		.file("deps/fathom/tbprobe.c")
 		.include("deps/fathom")
 		.define("TB_NO_HELPER_API", None)
+		// Fathom uses the engine's move generator (tablebase.rs)
+		.define("TB_EXTERNAL_MOVEGEN", None)
+		// Cache block maps inside Fathom's decoder (tbprobe.c)
+		.define("TB_BLOCK_MAP", None)
 		.opt_level(3)
 		.warnings(false);
-	// Hardware popcount when the Rust side's target CPU has it (target-cpu=native, x86-64-v2 and up): cc doesn't
-	// follow RUSTFLAGS, so without this Fathom's popcount is a libgcc software loop (__popcountdi2, ~4% of a TB search)
+	// cc ignores RUSTFLAGS: without this Fathom uses a software popcount
 	let features = env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
 	if features.split(',').any(|f| f == "popcnt") {
 		build.flag_if_supported("-mpopcnt");

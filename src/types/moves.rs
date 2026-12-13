@@ -48,7 +48,6 @@ impl Move {
 		((self.0 >> 12) & 0xF) as u8
 	}
 
-	#[cfg(test)]
 	pub const fn from_raw(raw: u16) -> Self {
 		Self(raw)
 	}
