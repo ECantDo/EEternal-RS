@@ -38,7 +38,7 @@ little. Possibly it's my builds (all three are built from source), **_or they ju
 
 ## 0.4.0
 
-Approx CCRL Blitz Elo: **3631 +/- 17**, 1154 games
+Approx CCRL Blitz Elo: **3627 +/- 16**, 1218 games
 
 | Opponent | CCRL Elo | Games | W | L | D | Score | Estimate |
 |----------|----------|-------|---|---|---|-------|----------|
@@ -60,6 +60,7 @@ Approx CCRL Blitz Elo: **3631 +/- 17**, 1154 games
 | `Halogen 13` | 3620 | 64 | 14 | 19 | 31 | 46.1% | 3593 +/- 62 |
 | `Viridithas 13.0.0` | 3638 | 64 | 9 | 16 | 39 | 44.5% | 3600 +/- 53 |
 | `Stockfish 12` | 3655 | 64 | 12 | 23 | 29 | 41.4% | 3595 +/- 64 |
+| `Stockfish 13` | 3660 | 64 | 9 | 28 | 27 | 35.2% | 3554 +/- 66 |
 
 ## 0.3.9
 

@@ -97,7 +97,7 @@ CCRL's own conditions. Versions before 0.3.9 were tested at `60+0.1` (accidental
 
 | Version                                                               | Approx Elo\*            | Games | Opponents | Opponent Elo | Results                            |
 |-----------------------------------------------------------------------|-------------------------|-------|-----------|--------------|------------------------------------|
-| [0.4.0](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.4.0)   | **3631 +/- 17** \[#73]  | 1154  | 18        | 3219 to 3655 | [games](docs/ccrl_results.md#040)  |
+| [0.4.0](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.4.0) | **3627 +/- 16** \[#73] | 1218 | 19 | 3219 to 3660 | [games](docs/ccrl_results.md#040) |
 | [0.3.9](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.9)   | **3610 +/- 16** \[#79]  | 1152  | 18        | 3219 to 3655 | [games](docs/ccrl_results.md#039)  |
 | [0.3.0](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.3.0)   | **3532 +/- 15** \[#107] | 1216  | 9         | 3377 to 3525 | [games](docs/ccrl_results.md#030)  |
 | [0.2.6](https://github.com/ECantDo/EEternal-RS/releases/tag/V0.2.6)   | **3544 +/- 15** \[#98]  | 1856  | 9         | 3094 to 3511 | [games](docs/ccrl_results.md#026)  |
