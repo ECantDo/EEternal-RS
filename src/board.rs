@@ -77,8 +77,9 @@ impl Board {
 	}
 
 	pub fn in_check(&self) -> bool {
-		let stm = self.side_to_move();
-		self.is_square_attacked(self.king_square(stm), !stm)
+		self.board_state.checkers.not_empty()
+		// let stm = self.side_to_move();
+		// self.is_square_attacked(self.king_square(stm), !stm)
 	}
 
 	pub fn pieces(&self, pt: PieceType) -> Bitboard {
