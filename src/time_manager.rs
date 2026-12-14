@@ -181,6 +181,21 @@ impl TimeManager {
 		}
 	}
 
+	/// `check_time` for the tablebase mate search. Its nodes are slow (DTZ probes), so it looks at the clock every 32
+	/// nodes, from depth 2 on, and on a game clock stops at 3/4 of the hard bound.
+	pub fn check_time_tb(&self, search_data: &SearchData) -> bool {
+		if search_data.completed_depth == 0 {
+			return false;
+		}
+		match self.limits {
+			Limits::Infinite | Limits::Depth(_) | Limits::Mate(_) => false,
+			Limits::Nodes(maximum) => search_data.shared_data.nodes.count() > maximum,
+			_ if search_data.thread_nodes() & 31 != 31 => false,
+			Limits::Time(_) => self.start_time.elapsed() >= self.hard_bound,
+			Limits::Fischer(..) | Limits::Cyclic(..) => self.start_time.elapsed() >= self.hard_bound * 3 / 4,
+		}
+	}
+
 	pub fn reset_start(&mut self) {
 		self.start_time = Instant::now();
 	}

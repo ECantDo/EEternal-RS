@@ -30,7 +30,7 @@ pub(crate) fn tablebase_search<Node: NodeType>(
 	}
 
 	// Out of time
-	if search_data.time_manager.check_time(search_data) {
+	if search_data.time_manager.check_time_tb(search_data) {
 		search_data.shared_data.stop.store(true, Ordering::Relaxed);
 	}
 	if search_data.shared_data.stop.load(Ordering::Relaxed) {
