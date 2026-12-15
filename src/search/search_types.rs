@@ -128,6 +128,8 @@ pub struct SearchData {
 	pub tb_probe_in_search: bool,
 	/// Tablebase mate search on (the root has no pawns)
 	pub tb_mate_search: bool,
+	
+	pub nmp_min_ply: i32,
 }
 
 impl SearchData {
@@ -162,6 +164,7 @@ impl SearchData {
 			root_tb: Vec::new(),
 			tb_probe_in_search: true,
 			tb_mate_search: true,
+			nmp_min_ply: 0,
 		}
 	}
 

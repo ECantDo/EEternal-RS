@@ -338,7 +338,14 @@ fn search<Node: NodeType>(
 			.shared_data
 			.tb_hits
 			.fetch_add(1, Ordering::Relaxed);
-		return tablebase_search::tablebase_search::<Node>(search_data, alpha, beta, depth, ply, None);
+		return tablebase_search::tablebase_search::<Node>(
+			search_data,
+			alpha,
+			beta,
+			depth,
+			ply,
+			None,
+		);
 	}
 
 	// ============ Syzygy Probe ============
@@ -444,6 +451,7 @@ fn search<Node: NodeType>(
 		&& excluded == Move::NONE
 		&& depth >= params::NMP_MIN_DEPTH
 		&& (static_eval >= beta)
+		&& ply >= search_data.nmp_min_ply
 		&& beta.abs() < Score::MATE_IN_MAX
 		&& search_data.board.has_non_pawn_material()
 	{
@@ -460,12 +468,33 @@ fn search<Node: NodeType>(
 		}
 
 		if score >= beta {
-			// giving them a full turn doesn't matter -- can return
-			return if score >= Score::MATE_IN_MAX {
+			let score = if score >= Score::MATE_IN_MAX {
 				beta
 			} else {
 				score
 			};
+
+			// If the search is shallow, or already inside a verification, trust
+			if search_data.nmp_min_ply != 0 || depth < params::NMP_VERIFY_DEPTH {
+				return score;
+			}
+
+			// We might be in a zugzwang ... double check it
+			// --- Verification search (at a bit of a reduced depth)
+
+			// Confirm with a reduced search, without null moves
+			search_data.nmp_min_ply = ply + 3 * (depth - r) / 4;
+			let v = search::<NonPV>(search_data, beta - 1, beta, depth - r, ply, false);
+			search_data.nmp_min_ply = 0;
+
+			// Search abort
+			if v.abs() >= Score::NONE {
+				return v;
+			}
+
+			if v >= beta {
+				return score;
+			}
 		}
 		// Otherwise we need a full search
 	}

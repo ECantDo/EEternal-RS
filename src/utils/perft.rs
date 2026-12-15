@@ -1,5 +1,5 @@
+use crate::board::make_move::UpdateThreats;
 use crate::board::{Board, generate_moves::*};
-use crate::board::make_move::{DontUpdateThreats, UpdateThreats};
 use crate::platform::Instant;
 
 struct PerftInputs {
