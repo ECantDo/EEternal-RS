@@ -455,11 +455,20 @@ fn search<Node: NodeType>(
 		&& beta.abs() < Score::MATE_IN_MAX
 		&& search_data.board.has_non_pawn_material()
 	{
-		let r = params::NMP_BASE_REDUCTION + depth / params::NMP_DEPTH_DIV;
+		let reduction = params::NMP_BASE_REDUCTION
+			+ depth / params::NMP_DEPTH_DIV
+			+ ((static_eval - beta) * params::NMP_EVAL_MULT / 8192).min(params::NMP_EVAL_MAX);
 		search_data.board.make_null_move();
 		search_data.stack[ply].moved_piece = Piece::None;
 		search_data.stack[ply].moved_to = Square::A1;
-		let score = -search::<NonPV>(search_data, -beta, -beta + 1, depth - r, ply + 1, false);
+		let score = -search::<NonPV>(
+			search_data,
+			-beta,
+			-beta + 1,
+			depth - reduction,
+			ply + 1,
+			false,
+		);
 		search_data.board.undo_null_move();
 
 		if score.abs() >= Score::NONE {
@@ -483,8 +492,8 @@ fn search<Node: NodeType>(
 			// --- Verification search (at a bit of a reduced depth)
 
 			// Confirm with a reduced search, without null moves
-			search_data.nmp_min_ply = ply + 3 * (depth - r) / 4;
-			let v = search::<NonPV>(search_data, beta - 1, beta, depth - r, ply, false);
+			search_data.nmp_min_ply = ply + 3 * (depth - reduction) / 4;
+			let v = search::<NonPV>(search_data, beta - 1, beta, depth - reduction, ply, false);
 			search_data.nmp_min_ply = 0;
 
 			// Search abort
