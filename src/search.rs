@@ -456,8 +456,8 @@ fn search<Node: NodeType>(
 		&& search_data.board.has_non_pawn_material()
 	{
 		let reduction = params::NMP_BASE_REDUCTION
-			+ depth / params::NMP_DEPTH_DIV
-			+ ((static_eval - beta) * params::NMP_EVAL_MULT / 8192).min(params::NMP_EVAL_MAX);
+			+ depth / params::NMP_DEPTH_DIV;
+			// + ((static_eval - beta) * params::NMP_EVAL_MULT / 8192).min(params::NMP_EVAL_MAX);
 		search_data.board.make_null_move();
 		search_data.stack[ply].moved_piece = Piece::None;
 		search_data.stack[ply].moved_to = Square::A1;
