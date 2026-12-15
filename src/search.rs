@@ -455,9 +455,8 @@ fn search<Node: NodeType>(
 		&& beta.abs() < Score::MATE_IN_MAX
 		&& search_data.board.has_non_pawn_material()
 	{
-		let reduction = params::NMP_BASE_REDUCTION
-			+ depth / params::NMP_DEPTH_DIV;
-			// + ((static_eval - beta) * params::NMP_EVAL_MULT / 8192).min(params::NMP_EVAL_MAX);
+		let reduction = params::NMP_BASE_REDUCTION + depth / params::NMP_DEPTH_DIV;
+		// + ((static_eval - beta) * params::NMP_EVAL_MULT / 8192).min(params::NMP_EVAL_MAX);
 		search_data.board.make_null_move();
 		search_data.stack[ply].moved_piece = Piece::None;
 		search_data.stack[ply].moved_to = Square::A1;
@@ -509,6 +508,80 @@ fn search<Node: NodeType>(
 	}
 
 	// =============================================================================================
+	// ProbCut
+	let tt_capture = tt_probe.best_move.is_capture();
+
+	let prob_cut_beta =
+		beta + params::PROB_CUT_CONST - params::PROB_CUT_IMPROVING * improving as i32;
+
+	if !Node::PV
+		&& cut_node
+		&& !in_check
+		&& excluded == Move::NONE
+		&& depth >= 5
+		&& beta.abs() < Score::TB_WIN_IN_MAX
+		&& !(tt_probe.tt_score != Score::NONE
+			&& tt_probe.tt_score < prob_cut_beta
+			&& tt_probe.depth >= depth - 3)
+	{
+		let mut move_picker = MovePicker::new(
+			if tt_capture {
+				tt_probe.best_move
+			} else {
+				Move::NONE
+			},
+			[Move::NONE; 2],
+			ply,
+		);
+
+		while let Some(mv) = move_picker.next(search_data) {
+			if mv.is_quiet() {
+				break;
+			}
+
+			if search_data.board.see(mv) < prob_cut_beta - static_eval {
+				continue;
+			}
+
+			#[cfg(feature = "prefetch")]
+			search_data
+				.shared_data
+				.tt
+				.prefetch(search_data.board.key_after(mv));
+
+			let moved_piece = search_data.board.get_piece_on_square(mv.from());
+			search_data.stack[ply].moved_piece = moved_piece;
+			search_data.stack[ply].moved_to = mv.to();
+
+			search_data.make_move(mv);
+
+			let mut score =
+				-qsearch::<NonPV>(search_data, -prob_cut_beta, -prob_cut_beta + 1, ply + 1);
+			if score >= prob_cut_beta {
+				score = -search::<NonPV>(
+					search_data,
+					-prob_cut_beta,
+					-prob_cut_beta + 1,
+					depth - 4,
+					ply + 1,
+					false,
+				);
+			}
+
+			search_data.undo_move(mv);
+			// Abort
+			if score.abs() >= Score::NONE {
+				return score;
+			}
+			// Return score
+			if score >= prob_cut_beta {
+				search_data.shared_data.tt.store(hash, mv, depth - 3, score, Bound::Lower, ply, tt_pv);
+				return score - (prob_cut_beta - beta);
+			}
+		}
+	}
+
+	// =============================================================================================
 	// Move Picker
 	// Moves are generated in stages as they're needed; see MovePicker
 	let mut picker = MovePicker::new(tt_probe.best_move, search_data.killers.get(ply), ply);
@@ -519,8 +592,6 @@ fn search<Node: NodeType>(
 	let mut best_score = -Score::INF;
 	let mut best_move = Move::NONE;
 	let alpha_orig = alpha;
-
-	let tt_capture = tt_probe.best_move.is_capture();
 
 	/*
 	 * Len of 32 since the average moves is ~35, and some moves in there are going to be non-quiet.
