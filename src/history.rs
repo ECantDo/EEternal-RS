@@ -1,4 +1,5 @@
 use crate::board::Board;
+use crate::params;
 use crate::types::UP_DIR;
 use crate::types::bitboard::Bitboard;
 use crate::types::color::Color;
@@ -43,7 +44,7 @@ pub struct QuietHistory {
 }
 
 impl QuietHistory {
-	const MAX_HISTORY: i32 = crate::params::QUIET_HISTORY_MAX; // was ceil(i16::MAX / 4) -> 32768 / 4 (max is 32767)
+	const MAX_HISTORY: i32 = params::QUIET_HISTORY_MAX; // was ceil(i16::MAX / 4) -> 32768 / 4 (max is 32767)
 
 	pub fn get(&self, threats: Bitboard, stm: Color, mv: Move) -> i32 {
 		self.entries[stm][threats.contains(mv.from()) as usize][threats.contains(mv.to()) as usize]
@@ -81,7 +82,7 @@ pub struct NoisyHistory {
 }
 
 impl NoisyHistory {
-	const MAX_HISTORY: i32 = crate::params::NOISY_HISTORY_MAX;
+	const MAX_HISTORY: i32 = params::NOISY_HISTORY_MAX;
 
 	pub fn get(&self, threats: Bitboard, piece: Piece, sq: Square, captured: PieceType) -> i32 {
 		self.entries[piece][sq][captured][threats.contains(sq) as usize] as i32
@@ -136,7 +137,7 @@ impl CorrectionHistory {
 	// So 512 KiB for the pawn and non-pawn tables
 	const SIZE: usize = 1 << 16;
 	const MASK: usize = Self::SIZE - 1;
-	const MAX_HISTORY: i32 = crate::params::CORRHIST_MAX;
+	const MAX_HISTORY: i32 = params::CORRHIST_MAX;
 
 	pub fn get(&self, stm: Color, pawn_key: u64) -> i32 {
 		self.entries[stm][pawn_key as usize & Self::MASK] as i32
@@ -164,7 +165,7 @@ impl Default for CorrectionHistory {
 }
 
 // =================================================================================================
-// Correction History
+// Continuation History
 // =================================================================================================
 
 // history.rs: PieceToHistory<T> = [[T; 64]; Piece::NUM + 1]  (already exists, row 12 = Piece::None)
@@ -174,7 +175,7 @@ pub struct ContinuationHistory {
 }
 
 impl ContinuationHistory {
-	const MAX_HISTORY: i32 = crate::params::CONTHIST_MAX;
+	const MAX_HISTORY: i32 = params::CONTHIST_MAX;
 
 	pub fn get(
 		&self,
@@ -204,6 +205,51 @@ impl ContinuationHistory {
 }
 
 impl Default for ContinuationHistory {
+	fn default() -> Self {
+		Self {
+			entries: zeroed_box(),
+		}
+	}
+}
+
+// =================================================================================================
+// Continuation Correction History
+// =================================================================================================
+
+pub struct ContinuationCorrectionHistory {
+	entries: Box<[[PieceToHistory<i16>; 64]; Piece::NUM+1]>, // [piece 2 plies ago][its to][prev piece][prev to]
+}
+
+impl ContinuationCorrectionHistory {
+	const MAX_HISTORY: i32 = params::CORRHIST_MAX;
+
+	pub fn get(
+		&self,
+		previous_piece2: Piece,
+		previous_to2: Square,
+		previous_piece: Piece,
+		previous_to: Square,
+	) -> i16 {
+		self.entries[previous_piece2][previous_to2][previous_piece][previous_to]
+	}
+	pub fn update(
+		&mut self,
+		previous_piece2: Piece,
+		previous_to2: Square,
+		previous_piece: Piece,
+		previous_to: Square,
+		bonus: i32,
+	) {
+		let entry = &mut self.entries[previous_piece2][previous_to2][previous_piece][previous_to];
+		apply_bonus::<{ Self::MAX_HISTORY }>(entry, bonus);
+	}
+
+	pub fn clear(&mut self) {
+		zero_in_place(&mut self.entries);
+	}
+}
+
+impl Default for ContinuationCorrectionHistory {
 	fn default() -> Self {
 		Self {
 			entries: zeroed_box(),

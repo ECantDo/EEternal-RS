@@ -391,7 +391,7 @@ fn search<Node: NodeType>(
 	}
 
 	let in_check: bool = search_data.board.in_check();
-	let correction: i32 = search_data.correction();
+	let correction: i32 = search_data.correction(ply);
 
 	let static_eval = if in_check {
 		-Score::INF
@@ -1038,7 +1038,7 @@ fn search<Node: NodeType>(
 			let bonus = (params::CORRHIST_BONUS_MULT * depth * (best_score - static_eval)
 				/ params::CORRHIST_BONUS_DIV)
 				.clamp(params::CORRHIST_BONUS_MIN, params::CORRHIST_BONUS_MAX);
-			search_data.update_correction(bonus);
+			search_data.update_correction(bonus, ply);
 		}
 	}
 

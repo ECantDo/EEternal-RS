@@ -1,6 +1,7 @@
 mod search_stack;
 pub use search_stack::SearchStack;
 
+use crate::history::ContinuationCorrectionHistory;
 use crate::{
 	board::{Board, make_move::UpdateThreats},
 	history::{ContinuationHistory, CorrectionHistory},
@@ -100,10 +101,14 @@ pub struct SearchData {
 	pub completed_depth: usize,
 	/// The deepest ply this iteration reached, quiescence included (UCI `seldepth`)
 	pub sel_depth: usize,
-	// Pawn specific corrections
+	/// Pawn specific corrections
 	pub pawn_correction_history: CorrectionHistory,
-	// Non-pawns corrections
+	/// Non-pawns corrections
 	pub correction_history: CorrectionHistory,
+	/// Continuation history (move ordering)
+	pub continuation_history: ContinuationHistory,
+	/// Continuation corrections (keyed by the last two moves)
+	pub continuation_correction_history: ContinuationCorrectionHistory,
 
 	pub killers: Killers,
 	pub nnue: NNUE,
@@ -114,7 +119,6 @@ pub struct SearchData {
 	pub shared_data: Arc<SharedData>,
 	pub time_manager: TimeManager,
 	pub stack: SearchStack<SearchStackEntry>,
-	pub continuation_history: ContinuationHistory,
 	/// Nodes this thread spent under each root move this search (index `search::root_index`), for node TM
 	pub root_nodes: Box<[u64; 4096]>,
 	/// MultiPV: root moves already taken by earlier lines at this depth, skipped at the root (empty for line 1)
@@ -128,7 +132,7 @@ pub struct SearchData {
 	pub tb_probe_in_search: bool,
 	/// Tablebase mate search on (the root has no pawns)
 	pub tb_mate_search: bool,
-	
+
 	pub nmp_min_ply: i32,
 }
 
@@ -165,6 +169,8 @@ impl SearchData {
 			tb_probe_in_search: true,
 			tb_mate_search: true,
 			nmp_min_ply: 0,
+
+			continuation_correction_history: ContinuationCorrectionHistory::default(),
 		}
 	}
 
@@ -177,6 +183,7 @@ impl SearchData {
 		self.sel_depth = 0;
 		self.pawn_correction_history.clear();
 		self.correction_history.clear();
+		self.continuation_correction_history.clear();
 		self.killers = Killers::default();
 		self.nnue.reset(&self.board);
 		self.noisy_history.clear();
@@ -199,9 +206,12 @@ impl SearchData {
 	}
 
 	/// What to add to the raw eval: pawn structure, plus each colour's non-pawn pieces
-	pub fn correction(&self) -> i32 {
+	pub fn correction(&self, ply: i32) -> i32 {
 		let stm = self.board.side_to_move();
+		let p1 = &self.stack[ply - 1];
+		let p2 = &self.stack[ply - 2];
 		(self.pawn_correction_history.get(stm, self.board.pawn_key())
+			+ self.continuation_correction_history.get(p2.moved_piece, p2.moved_to, p1.moved_piece, p1.moved_to) as i32
 			+ self
 				.correction_history
 				.get(stm, self.board.non_pawn_key(Color::White))
@@ -212,8 +222,11 @@ impl SearchData {
 	}
 
 	/// Moves all three corrections toward the search result
-	pub fn update_correction(&mut self, bonus: i32) {
+	pub fn update_correction(&mut self, bonus: i32, ply: i32) {
 		let stm = self.board.side_to_move();
+		let (p1_piece, p1_to) = (self.stack[ply - 1].moved_piece, self.stack[ply - 1].moved_to);
+		let (p2_piece, p2_to) = (self.stack[ply - 2].moved_piece, self.stack[ply - 2].moved_to);
+		self.continuation_correction_history.update(p2_piece, p2_to, p1_piece, p1_to, bonus);
 		let pawn_key = self.board.pawn_key();
 		let white_key = self.board.non_pawn_key(Color::White);
 		let black_key = self.board.non_pawn_key(Color::Black);
