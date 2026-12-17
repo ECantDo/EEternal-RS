@@ -217,11 +217,11 @@ impl Default for ContinuationHistory {
 // =================================================================================================
 
 pub struct ContinuationCorrectionHistory {
-	entries: Box<[[PieceToHistory<i16>; 64]; Piece::NUM+1]>, // [piece 2 plies ago][its to][prev piece][prev to]
+	entries: Box<[[PieceToHistory<i16>; 64]; Piece::NUM + 1]>, // [piece 2 plies ago][its to][prev piece][prev to]
 }
 
 impl ContinuationCorrectionHistory {
-	const MAX_HISTORY: i32 = params::CORRHIST_MAX;
+	const MAX_HISTORY: i32 = params::CONT_CORRHIST_MAX;
 
 	pub fn get(
 		&self,
