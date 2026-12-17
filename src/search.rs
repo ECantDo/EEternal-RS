@@ -952,19 +952,18 @@ fn search<Node: NodeType>(
 							piece,
 							bonus,
 						);
-						for &prev in &noisy_moves_tried[..noisy_moves_tried_len] {
-							let (piece, to_sq) = noisy_key(&search_data.board, prev, stm);
-
-							search_data.noisy_history.update(
-								threats,
-								search_data.board.get_piece_on_square(prev.from()),
-								to_sq,
-								piece,
-								-bonus,
-							);
-						}
 					}
+					for &prev in &noisy_moves_tried[..noisy_moves_tried_len] {
+						let (piece, to_sq) = noisy_key(&search_data.board, prev, stm);
 
+						search_data.noisy_history.update(
+							threats,
+							search_data.board.get_piece_on_square(prev.from()),
+							to_sq,
+							piece,
+							-bonus,
+						);
+					}
 					break;
 				}
 			}
