@@ -742,10 +742,25 @@ mod forward {
 		params: &NNUEParams<H>,
 		stack: usize,
 	) -> i32 {
+		output_with(acc, None, stm, params, stack)
+	}
+
+	/// `output` of `acc + threat` (i16 lanes, wrapping), the sum made as pairwise reads them instead of copied first
+	pub fn output_with<const H: usize>(
+		acc: &Accumulator<H>,
+		threat: Option<&Accumulator<H>>,
+		stm: Color,
+		params: &NNUEParams<H>,
+		stack: usize,
+	) -> i32 {
 		let (us, them) = match stm {
 			Color::White => (&acc.white, &acc.black),
 			Color::Black => (&acc.black, &acc.white),
 		};
+		let threat_sides = threat.map(|t| match stm {
+			Color::White => (&t.white, &t.black),
+			Color::Black => (&t.black, &t.white),
+		});
 
 		// 0..127 each: x[i] = (clamp(side[i]) * clamp(side[i + H/2]) + 256) >> 9 (rounded), stm's H/2 first
 		let mut x = [0u8; H];
@@ -753,14 +768,38 @@ mod forward {
 
 		#[cfg(target_feature = "avx2")]
 		let l1 = unsafe {
-			avx2::pairwise(us, x_us);
-			avx2::pairwise(them, x_them);
+			match threat_sides {
+				Some((t_us, t_them)) => {
+					avx2::pairwise_sum(us, t_us, x_us);
+					avx2::pairwise_sum(them, t_them, x_them);
+				}
+				None => {
+					avx2::pairwise(us, x_us);
+					avx2::pairwise(them, x_them);
+				}
+			}
 			avx2::layer1(&x, params.l1_stack(stack), &params.l1_biases[stack])
 		};
 		#[cfg(not(target_feature = "avx2"))]
 		let l1 = {
-			scalar::pairwise(us, x_us);
-			scalar::pairwise(them, x_them);
+			match threat_sides {
+				Some((t_us, t_them)) => {
+					let mut a = *us;
+					let mut b = *them;
+					for (o, &v) in a.iter_mut().zip(t_us.iter()) {
+						*o = o.wrapping_add(v);
+					}
+					for (o, &v) in b.iter_mut().zip(t_them.iter()) {
+						*o = o.wrapping_add(v);
+					}
+					scalar::pairwise(&a, x_us);
+					scalar::pairwise(&b, x_them);
+				}
+				None => {
+					scalar::pairwise(us, x_us);
+					scalar::pairwise(them, x_them);
+				}
+			}
 			scalar::layer1(&x, params.l1_stack(stack), &params.l1_biases[stack])
 		};
 
@@ -1387,6 +1426,36 @@ mod forward {
 			)
 		}
 
+		/// `pairwise` of `side + extra` (wrapping i16 adds, as the summed accumulator would have had)
+		#[target_feature(enable = "avx2")]
+		pub unsafe fn pairwise_sum<const H: usize>(side: &[i16; H], extra: &[i16; H], out: &mut [u8]) {
+			debug_assert_eq!(out.len(), H / 2);
+			let (s, e) = (side.as_ptr(), extra.as_ptr());
+			let ld = |i: usize| unsafe {
+				_mm256_add_epi16(
+					_mm256_loadu_si256(s.add(i) as *const __m256i),
+					_mm256_loadu_si256(e.add(i) as *const __m256i),
+				)
+			};
+			let zero = _mm256_setzero_si256();
+			let qa = _mm256_set1_epi16(QA as i16);
+			unsafe {
+				for i in (0..H / 2).step_by(32) {
+					let p0 = _mm256_mulhrs_epi16(
+						_mm256_slli_epi16::<6>(_mm256_min_epi16(_mm256_max_epi16(ld(i), zero), qa)),
+						_mm256_min_epi16(ld(i + H / 2), qa),
+					);
+					let p1 = _mm256_mulhrs_epi16(
+						_mm256_slli_epi16::<6>(_mm256_min_epi16(_mm256_max_epi16(ld(i + 16), zero), qa)),
+						_mm256_min_epi16(ld(i + 16 + H / 2), qa),
+					);
+					let packed =
+						_mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packus_epi16(p0, p1));
+					_mm256_storeu_si256(out.as_mut_ptr().add(i) as *mut __m256i, packed);
+				}
+			}
+		}
+
 		/// 16 accumulator values capped at QA but not at 0: pairwise's second factor. If it's negative the product is
 		/// too (the first factor is >= 0), and packus turns that into 0, the same as clamping it first.
 		#[target_feature(enable = "avx2")]
@@ -1448,6 +1517,25 @@ mod forward {
 			}
 		}
 
+		/// For each 8-bit mask, the positions of its set bits (the rest 0): one 16-byte store writes a whole
+		/// 8-group chunk's non-zero indices, however many there are
+		static NNZ: [[u16; 8]; 256] = {
+			let mut t = [[0u16; 8]; 256];
+			let mut m = 0;
+			while m < 256 {
+				let (mut n, mut b) = (0, 0);
+				while b < 8 {
+					if m & (1 << b) != 0 {
+						t[m][n] = b as u16;
+						n += 1;
+					}
+					b += 1;
+				}
+				m += 1;
+			}
+			t
+		};
+
 		/// Layer 1's sums for one stack (biases + weights . x), over only the groups of 4 inputs that aren't all 0;
 		/// after pairwise, most are. Each group's 4 bytes go to every lane and meet the 64 bytes of weights for
 		/// those 4 inputs and all 16 neurons (see `NNUEParams::l1_stack`), and `dot4` leaves each neuron's 4
@@ -1465,17 +1553,18 @@ mod forward {
 			unsafe {
 				// The non-zero groups: 8 per 32 bytes. Read as an i32 a group is > 0 exactly when it isn't all 0,
 				// since each byte is <= 127.
-				let mut groups = [0u16; BIG_HIDDEN / 4];
+				// (8 spare: a chunk's store always writes 8 indices, only `popcount` of them count)
+				let mut groups = [0u16; BIG_HIDDEN / 4 + 8];
 				let mut count = 0;
 				for c in (0..H).step_by(32) {
 					let v = _mm256_loadu_si256(x.as_ptr().add(c) as *const __m256i);
-					let mut mask =
-						_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v, zero))) as u32;
-					while mask != 0 {
-						*groups.get_unchecked_mut(count) = (c / 4) as u16 + mask.trailing_zeros() as u16;
-						count += 1;
-						mask &= mask - 1;
-					}
+					let mask = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v, zero))) as usize;
+					let idx = _mm_add_epi16(
+						_mm_loadu_si128(NNZ.get_unchecked(mask).as_ptr() as *const __m128i),
+						_mm_set1_epi16((c / 4) as i16),
+					);
+					_mm_storeu_si128(groups.as_mut_ptr().add(count) as *mut __m128i, idx);
+					count += mask.count_ones() as usize;
 				}
 
 				let x32 = x.as_ptr() as *const i32;
@@ -2287,13 +2376,7 @@ impl<const H: usize> Network<H> {
 		if THREATS {
 			self.ensure_threats(params, board);
 			let entry = &self.stack[self.index];
-			let mut sum = entry.accumulator;
-			for (out, t) in [(&mut sum.white, &entry.threat.white), (&mut sum.black, &entry.threat.black)] {
-				for (o, &v) in out.iter_mut().zip(t.iter()) {
-					*o = o.wrapping_add(v);
-				}
-			}
-			return forward::output(&sum, board.side_to_move(), &params, stack);
+			return forward::output_with(&entry.accumulator, Some(&entry.threat), board.side_to_move(), &params, stack);
 		}
 
 		let acc = &self.stack[self.index].accumulator;
