@@ -1179,7 +1179,10 @@ mod forward {
 			}
 		}
 
-		/// `out = input + sum(added rows) - sum(removed rows)`, i8 rows widened to i16, 16 lanes at a time
+		/// `out = input + sum(added rows) - sum(removed rows)`, i8 rows widened to i16.
+		/// 128 lanes (8 registers) at a time, like Reckless: the 8 adds of a row are independent of each other (one
+		/// register made every add wait on the one before), and an added and a removed row go in together. i16
+		/// adds wrap, so the order doesn't change the result.
 		#[target_feature(enable = "avx2")]
 		pub unsafe fn threat_rows<const H: usize>(
 			input: *const i16,
@@ -1188,17 +1191,38 @@ mod forward {
 			add: &[usize],
 			sub: &[usize],
 		) {
+			const REGS: usize = 8;
+			const LANES: usize = 16;
+			const { assert!(H % (REGS * LANES) == 0) };
 			unsafe {
-				let row = |r: &[i8; H], i: usize| _mm256_cvtepi8_epi16(_mm_loadu_si128(r.as_ptr().add(i) as *const __m128i));
-				for i in (0..H).step_by(16) {
-					let mut v = _mm256_loadu_si256(input.add(i) as *const __m256i);
-					for &a in add {
-						v = _mm256_add_epi16(v, row(&w[a], i));
+				let row = |r: *const i8, k: usize| _mm256_cvtepi8_epi16(_mm_loadu_si128(r.add(k * LANES) as *const __m128i));
+				let pairs = add.len().min(sub.len());
+				for base in (0..H).step_by(REGS * LANES) {
+					let mut v = [_mm256_setzero_si256(); REGS];
+					for (k, r) in v.iter_mut().enumerate() {
+						*r = _mm256_loadu_si256(input.add(base + k * LANES) as *const __m256i);
 					}
-					for &s in sub {
-						v = _mm256_sub_epi16(v, row(&w[s], i));
+					for j in 0..pairs {
+						let (a, s) = (w[add[j]].as_ptr().add(base), w[sub[j]].as_ptr().add(base));
+						for (k, r) in v.iter_mut().enumerate() {
+							*r = _mm256_add_epi16(*r, _mm256_sub_epi16(row(a, k), row(s, k)));
+						}
 					}
-					_mm256_storeu_si256(out.add(i) as *mut __m256i, v);
+					for &x in &add[pairs..] {
+						let a = w[x].as_ptr().add(base);
+						for (k, r) in v.iter_mut().enumerate() {
+							*r = _mm256_add_epi16(*r, row(a, k));
+						}
+					}
+					for &x in &sub[pairs..] {
+						let s = w[x].as_ptr().add(base);
+						for (k, r) in v.iter_mut().enumerate() {
+							*r = _mm256_sub_epi16(*r, row(s, k));
+						}
+					}
+					for (k, r) in v.iter().enumerate() {
+						_mm256_storeu_si256(out.add(base + k * LANES) as *mut __m256i, *r);
+					}
 				}
 			}
 		}
