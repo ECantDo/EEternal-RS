@@ -1,4 +1,5 @@
 use super::{MAX_MOVES, moves::Move};
+use std::mem::MaybeUninit;
 use crate::types::score::Score;
 
 #[repr(C)]
@@ -24,17 +25,32 @@ impl MoveEntry {
 		self.ordering_score
 	}
 }
+/// Don't populate the list with 0 - only upto `len` will be populated and needed - don't waste cycles
 pub struct MoveList {
-	moves: [MoveEntry; MAX_MOVES],
+	moves: [MaybeUninit<MoveEntry>; MAX_MOVES],
 	len: usize,
 }
 
 impl MoveList {
 	pub fn new() -> Self {
 		Self {
-			moves: [MoveEntry::default(); MAX_MOVES],
+			moves: [const { MaybeUninit::uninit() }; MAX_MOVES],
 			len: 0,
 		}
+	}
+
+	/// The entries in use
+	#[inline]
+	pub fn as_slice(&self) -> &[MoveEntry] {
+		// SAFETY: entries 0..len are all initialized (push writes each before len covers it; remove, swap and
+		// place_first only move entries within 0..len)
+		unsafe { std::slice::from_raw_parts(self.moves.as_ptr() as *const MoveEntry, self.len) }
+	}
+
+	#[inline]
+	fn as_mut_slice(&mut self) -> &mut [MoveEntry] {
+		// SAFETY: as in `as_slice`
+		unsafe { std::slice::from_raw_parts_mut(self.moves.as_mut_ptr() as *mut MoveEntry, self.len) }
 	}
 
 	pub const fn is_empty(&self) -> bool {
@@ -51,28 +67,27 @@ impl MoveList {
 
 	pub fn push(&mut self, mv: Move) {
 		debug_assert!(self.len < MAX_MOVES, "Move list overflow");
-		self.moves[self.len] = MoveEntry {
+		self.moves[self.len] = MaybeUninit::new(MoveEntry {
 			mv,
 			ordering_score: Score::ZERO,
-		};
+		});
 		self.len += 1;
 	}
 
 	pub fn pop(&mut self) -> Move {
 		debug_assert!(self.len > 0);
 		self.len -= 1;
-		self.moves[self.len].mv
+		// SAFETY: it was below len
+		unsafe { self.moves[self.len].assume_init_read().mv }
 	}
 
 	pub fn get(&self, idx: usize) -> MoveEntry {
-		debug_assert!(idx < self.len);
-		self.moves[idx]
+		self.as_slice()[idx]
 	}
 
 	/// Swap remove
 	pub fn remove(&mut self, idx: usize) -> Move {
-		debug_assert!(idx < self.len);
-		let move_entry = self.moves[idx];
+		let move_entry = self.as_slice()[idx];
 		self.len -= 1;
 		self.moves[idx] = self.moves[self.len];
 		move_entry.mv
@@ -84,34 +99,32 @@ impl MoveList {
 			return;
 		}
 
-		let mv = self.moves[idx];
-		self.moves.copy_within(0..idx, 1);
-		self.moves[0] = mv;
+		let s = self.as_mut_slice();
+		let mv = s[idx];
+		s.copy_within(0..idx, 1);
+		s[0] = mv;
 	}
 
 	pub fn swap(&mut self, idx1: usize, idx2: usize) {
-		debug_assert!(idx1 < self.len && idx2 < self.len);
-
-		self.moves.swap(idx1, idx2);
+		self.as_mut_slice().swap(idx1, idx2);
 	}
 
 	pub fn set_score(&mut self, idx: usize, score: i32) {
-		debug_assert!(idx < self.len);
-		self.moves[idx].ordering_score = score;
+		self.as_mut_slice()[idx].ordering_score = score;
 	}
 }
 
 impl std::ops::Index<usize> for MoveList {
 	type Output = MoveEntry;
 	fn index(&self, i: usize) -> &Self::Output {
-		&self.moves[i]
+		&self.as_slice()[i]
 	}
 }
 
 impl<'a> IntoIterator for &'a MoveList {
 	type Item = MoveEntry;
-	type IntoIter = std::iter::Take<std::array::IntoIter<Self::Item, MAX_MOVES>>;
+	type IntoIter = std::iter::Copied<std::slice::Iter<'a, MoveEntry>>;
 	fn into_iter(self) -> Self::IntoIter {
-		self.moves.into_iter().take(self.len)
+		self.as_slice().iter().copied()
 	}
 }
