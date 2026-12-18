@@ -460,6 +460,7 @@ fn search<Node: NodeType>(
 		search_data.board.make_null_move();
 		search_data.stack[ply].moved_piece = Piece::None;
 		search_data.stack[ply].moved_to = Square::A1;
+		search_data.stack[ply].mv = Move::NONE;
 		let score = -search::<NonPV>(
 			search_data,
 			-beta,
@@ -552,6 +553,7 @@ fn search<Node: NodeType>(
 			let moved_piece = search_data.board.get_piece_on_square(mv.from());
 			search_data.stack[ply].moved_piece = moved_piece;
 			search_data.stack[ply].moved_to = mv.to();
+			search_data.stack[ply].mv = mv;
 
 			search_data.make_move(mv);
 
@@ -682,6 +684,10 @@ fn search<Node: NodeType>(
 
 		search_data.stack[ply].moved_piece = moved_piece;
 		search_data.stack[ply].moved_to = mv.to();
+		search_data.stack[ply].mv = mv;
+		search_data.stack[ply].threats = search_data
+			.board
+			.attacks_by_color(!search_data.board.side_to_move());
 
 		// =========================================================================================
 		// SEE Pruning
@@ -1038,6 +1044,29 @@ fn search<Node: NodeType>(
 				/ params::CORRHIST_BONUS_DIV)
 				.clamp(params::CORRHIST_BONUS_MIN, params::CORRHIST_BONUS_MAX);
 			search_data.update_correction(bonus, ply);
+		}
+
+		// =============================================================================================
+		// Fail-low bonus: every move here failed low, so the opponent's quiet move that led here was
+		// good for them. Reward it in their quiet and continuation history.
+		// TODO: tune
+		let prev = search_data.stack[ply - 1];
+		if !Node::ROOT && bound == Bound::Upper && prev.mv != Move::NONE && prev.mv.is_quiet() {
+			let bonus = history_bonus(depth);
+			let them = !search_data.board.side_to_move();
+			search_data
+				.quiet_history
+				.update(prev.threats, them, prev.mv, bonus);
+			for back in [2, 3] {
+				let before = search_data.stack[ply - back];
+				search_data.continuation_history.update(
+					before.moved_piece,
+					before.moved_to,
+					prev.moved_piece,
+					prev.moved_to,
+					bonus,
+				);
+			}
 		}
 	}
 

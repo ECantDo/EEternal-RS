@@ -13,6 +13,7 @@ use crate::{
 	time_manager::TimeManager,
 	types::{
 		MAX_PLY,
+		bitboard::Bitboard,
 		color::Color,
 		moves::Move,
 		piece::{Piece, PieceType},
@@ -563,6 +564,9 @@ pub struct SearchStackEntry {
 	pub moved_piece: Piece,
 	pub moved_to: Square,
 	pub excluded: Move,
+	
+	pub mv: Move,
+	pub threats: Bitboard,
 }
 
 impl Default for SearchStackEntry {
@@ -577,6 +581,10 @@ impl Default for SearchStackEntry {
 
 			// Singular Extensions
 			excluded: Move::NONE,
+
+			// Fail-low bonus
+			mv: Move::NONE,
+			threats: Bitboard(0),
 		}
 	}
 }
