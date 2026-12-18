@@ -56,7 +56,11 @@ pub const INPUT_ROWS: usize = INPUT_SIZE * KING_BUCKETS;
 /// Stockfish's (half the bytes to stream per row; widened to i16 as they're added; the trainer clips them to 127), perspective relative and mirrored like the piece features, not king bucketed. They live in their own accumulator
 /// (`StackEntry::threat`), updated from the parent ply's pair list, and are added to the piece accumulator before
 /// the pairwise activation.
-pub const THREAT_ROWS: usize = if cfg!(feature = "threats") { crate::nnue_threats::THREAT_FEATURES } else { 0 };
+pub const THREAT_ROWS: usize = if cfg!(feature = "threats") {
+	crate::nnue_threats::THREAT_FEATURES
+} else {
+	0
+};
 const THREATS: bool = THREAT_ROWS > 0;
 /// Layer stacks, picked by piece count
 pub const STACKS: usize = 8;
@@ -347,7 +351,8 @@ pub fn init_from_file(path: &str) -> Result<NetSize, String> {
 /// bullet's `viri_sample_fens`). The eval doesn't change: that's checked before the file is written. Returns a summary.
 pub fn permute_file(input: &str, output: &str, fens_path: &str) -> Result<String, String> {
 	let bytes = std::fs::read(input).map_err(|e| format!("can't read '{input}': {e}"))?;
-	let fens = std::fs::read_to_string(fens_path).map_err(|e| format!("can't read '{fens_path}': {e}"))?;
+	let fens =
+		std::fs::read_to_string(fens_path).map_err(|e| format!("can't read '{fens_path}': {e}"))?;
 	let boards = fens
 		.lines()
 		.map(str::trim)
@@ -363,7 +368,10 @@ pub fn permute_file(input: &str, output: &str, fens_path: &str) -> Result<String
 	} else if bytes.len() == size_of::<NNUEParams<SMALL_HIDDEN>>() {
 		permute::<SMALL_HIDDEN>(&bytes, &boards)?
 	} else {
-		return Err(format!("'{input}' is {} bytes, not a big or small net", bytes.len()));
+		return Err(format!(
+			"'{input}' is {} bytes, not a big or small net",
+			bytes.len()
+		));
 	};
 	std::fs::write(output, permuted).map_err(|e| format!("can't write '{output}': {e}"))?;
 	Ok(summary)
@@ -418,8 +426,16 @@ fn permute<const H: usize>(bytes: &[u8], boards: &[Board]) -> Result<(Vec<u8>, S
 	let mut out = bytes.to_vec();
 	// the accumulator's columns: (where the block starts, its rows of H, bytes per weight)
 	let blocks = [
-		(std::mem::offset_of!(NNUEParams<H>, input_weights), INPUT_ROWS, 2),
-		(std::mem::offset_of!(NNUEParams<H>, threat_weights), THREAT_ROWS, 1),
+		(
+			std::mem::offset_of!(NNUEParams<H>, input_weights),
+			INPUT_ROWS,
+			2,
+		),
+		(
+			std::mem::offset_of!(NNUEParams<H>, threat_weights),
+			THREAT_ROWS,
+			1,
+		),
 		(std::mem::offset_of!(NNUEParams<H>, input_biases), 1, 2),
 	];
 	for (offset, rows, size) in blocks {
@@ -427,7 +443,8 @@ fn permute<const H: usize>(bytes: &[u8], boards: &[Board]) -> Result<(Vec<u8>, S
 			let start = offset + row * H * size;
 			for n in 0..H {
 				let from = start + src(n) * size;
-				out[start + n * size..start + (n + 1) * size].copy_from_slice(&bytes[from..from + size]);
+				out[start + n * size..start + (n + 1) * size]
+					.copy_from_slice(&bytes[from..from + size]);
 			}
 		}
 	}
@@ -445,7 +462,10 @@ fn permute<const H: usize>(bytes: &[u8], boards: &[Board]) -> Result<(Vec<u8>, S
 		net.reset(board);
 		permuted.reset(board);
 		if net.evaluate(board) != permuted.evaluate(board) {
-			return Err(format!("the permuted net evaluates position {} differently, nothing written", n + 1));
+			return Err(format!(
+				"the permuted net evaluates position {} differently, nothing written",
+				n + 1
+			));
 		}
 	}
 
@@ -763,7 +783,14 @@ mod forward {
 		});
 
 		// 0..127 each: x[i] = (clamp(side[i]) * clamp(side[i + H/2]) + 256) >> 9 (rounded), stm's H/2 first
-		let mut x = [0u8; H];
+		// Not zeroed first: the pairwise calls below write every byte before anything reads it
+		#[cfg(target_feature = "avx2")]
+		let mut x_buf = std::mem::MaybeUninit::<[u8; H]>::uninit();
+		// SAFETY: only written to until both halves are full (see above)
+		#[cfg(target_feature = "avx2")]
+		let x: &mut [u8; H] = unsafe { &mut *x_buf.as_mut_ptr() };
+		#[cfg(not(target_feature = "avx2"))]
+		let x = &mut [0u8; H];
 		let (x_us, x_them) = x.split_at_mut(H / 2);
 
 		#[cfg(target_feature = "avx2")]
@@ -778,7 +805,7 @@ mod forward {
 					avx2::pairwise(them, x_them);
 				}
 			}
-			avx2::layer1(&x, params.l1_stack(stack), &params.l1_biases[stack])
+			avx2::layer1(x, params.l1_stack(stack), &params.l1_biases[stack])
 		};
 		#[cfg(not(target_feature = "avx2"))]
 		let l1 = {
@@ -825,7 +852,11 @@ mod forward {
 			*h = screlu(bias + sum / QH, ONE);
 		}
 
-		let sum: i32 = h2.iter().zip(&params.l3_weights[stack]).map(|(&h, &w)| h * w as i32).sum();
+		let sum: i32 = h2
+			.iter()
+			.zip(&params.l3_weights[stack])
+			.map(|(&h, &w)| h * w as i32)
+			.sum();
 		(params.l3_biases[stack] + sum / QH) * SCALE / ONE
 	}
 
@@ -970,7 +1001,11 @@ mod forward {
 
 		/// Layer 1's sums for one stack (biases + weights . x), skipping each group of 4 inputs that's all 0. The
 		/// weights are grouped (see `NNUEParams::l1_stack`): 64 bytes per group, neuron j's 4 at j * 4.
-		pub fn layer1<const H: usize>(x: &[u8; H], weights: &[i8], biases: &[i32; L1]) -> [i32; L1] {
+		pub fn layer1<const H: usize>(
+			x: &[u8; H],
+			weights: &[i8],
+			biases: &[i32; L1],
+		) -> [i32; L1] {
 			let mut sums = *biases;
 			for (xs, ws) in x.chunks_exact(4).zip(weights.chunks_exact(L1 * 4)) {
 				if xs == [0; 4] {
@@ -1234,7 +1269,9 @@ mod forward {
 			const LANES: usize = 16;
 			const { assert!(H % (REGS * LANES) == 0) };
 			unsafe {
-				let row = |r: *const i8, k: usize| _mm256_cvtepi8_epi16(_mm_loadu_si128(r.add(k * LANES) as *const __m128i));
+				let row = |r: *const i8, k: usize| {
+					_mm256_cvtepi8_epi16(_mm_loadu_si128(r.add(k * LANES) as *const __m128i))
+				};
 				let pairs = add.len().min(sub.len());
 				for base in (0..H).step_by(REGS * LANES) {
 					let mut v = [_mm256_setzero_si256(); REGS];
@@ -1428,7 +1465,11 @@ mod forward {
 
 		/// `pairwise` of `side + extra` (wrapping i16 adds, as the summed accumulator would have had)
 		#[target_feature(enable = "avx2")]
-		pub unsafe fn pairwise_sum<const H: usize>(side: &[i16; H], extra: &[i16; H], out: &mut [u8]) {
+		pub unsafe fn pairwise_sum<const H: usize>(
+			side: &[i16; H],
+			extra: &[i16; H],
+			out: &mut [u8],
+		) {
 			debug_assert_eq!(out.len(), H / 2);
 			let (s, e) = (side.as_ptr(), extra.as_ptr());
 			let ld = |i: usize| unsafe {
@@ -1446,7 +1487,10 @@ mod forward {
 						_mm256_min_epi16(ld(i + H / 2), qa),
 					);
 					let p1 = _mm256_mulhrs_epi16(
-						_mm256_slli_epi16::<6>(_mm256_min_epi16(_mm256_max_epi16(ld(i + 16), zero), qa)),
+						_mm256_slli_epi16::<6>(_mm256_min_epi16(
+							_mm256_max_epi16(ld(i + 16), zero),
+							qa,
+						)),
 						_mm256_min_epi16(ld(i + 16 + H / 2), qa),
 					);
 					let packed =
@@ -1554,23 +1598,28 @@ mod forward {
 				// The non-zero groups: 8 per 32 bytes. Read as an i32 a group is > 0 exactly when it isn't all 0,
 				// since each byte is <= 127.
 				// (8 spare: a chunk's store always writes 8 indices, only `popcount` of them count)
-				let mut groups = [0u16; BIG_HIDDEN / 4 + 8];
+				// Not zeroed: only the first `count` are read, and those have all been written
+				let mut groups = [std::mem::MaybeUninit::<u16>::uninit(); BIG_HIDDEN / 4 + 8];
 				let mut count = 0;
 				for c in (0..H).step_by(32) {
 					let v = _mm256_loadu_si256(x.as_ptr().add(c) as *const __m256i);
-					let mask = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v, zero))) as usize;
+					let mask = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v, zero)))
+						as usize;
 					let idx = _mm_add_epi16(
 						_mm_loadu_si128(NNZ.get_unchecked(mask).as_ptr() as *const __m128i),
 						_mm_set1_epi16((c / 4) as i16),
 					);
-					_mm_storeu_si128(groups.as_mut_ptr().add(count) as *mut __m128i, idx);
+					_mm_storeu_si128(
+						(groups.as_mut_ptr() as *mut u16).add(count) as *mut __m128i,
+						idx,
+					);
 					count += mask.count_ones() as usize;
 				}
 
 				let x32 = x.as_ptr() as *const i32;
 				let mut lo = _mm256_loadu_si256(sums.as_ptr() as *const __m256i); // neurons 0-7
 				let mut hi = _mm256_loadu_si256(sums.as_ptr().add(8) as *const __m256i); // 8-15
-				for &g in groups.get_unchecked(..count) {
+				for &g in std::slice::from_raw_parts(groups.as_ptr() as *const u16, count) {
 					let g = g as usize;
 					let xg = _mm256_set1_epi32(x32.add(g).read_unaligned());
 					let w = weights.as_ptr().add(g * L1 * 4);
@@ -1649,7 +1698,9 @@ mod forward {
 			const REGS: usize = 8;
 			const { assert!(H % (REGS * LANES) == 0) };
 			unsafe {
-				let row = |r: *const i8, k: usize| _mm512_cvtepi8_epi16(_mm256_loadu_si256(r.add(k * LANES) as *const __m256i));
+				let row = |r: *const i8, k: usize| {
+					_mm512_cvtepi8_epi16(_mm256_loadu_si256(r.add(k * LANES) as *const __m256i))
+				};
 				let pairs = add.len().min(sub.len());
 				for base in (0..H).step_by(REGS * LANES) {
 					let mut v = [_mm512_setzero_si512(); REGS];
@@ -1773,8 +1824,20 @@ mod forward {
 		) {
 			let w = &params.input_weights;
 			unsafe {
-				add_sub2_half(&mut out.white, &input.white, &w[add.0], &w[sub1.0], &w[sub2.0]);
-				add_sub2_half(&mut out.black, &input.black, &w[add.1], &w[sub1.1], &w[sub2.1]);
+				add_sub2_half(
+					&mut out.white,
+					&input.white,
+					&w[add.0],
+					&w[sub1.0],
+					&w[sub2.0],
+				);
+				add_sub2_half(
+					&mut out.black,
+					&input.black,
+					&w[add.1],
+					&w[sub1.1],
+					&w[sub2.1],
+				);
 			}
 		}
 
@@ -1789,8 +1852,22 @@ mod forward {
 		) {
 			let w = &params.input_weights;
 			unsafe {
-				add2_sub2_half(&mut out.white, &input.white, &w[add1.0], &w[add2.0], &w[sub1.0], &w[sub2.0]);
-				add2_sub2_half(&mut out.black, &input.black, &w[add1.1], &w[add2.1], &w[sub1.1], &w[sub2.1]);
+				add2_sub2_half(
+					&mut out.white,
+					&input.white,
+					&w[add1.0],
+					&w[add2.0],
+					&w[sub1.0],
+					&w[sub2.0],
+				);
+				add2_sub2_half(
+					&mut out.black,
+					&input.black,
+					&w[add1.1],
+					&w[add2.1],
+					&w[sub1.1],
+					&w[sub2.1],
+				);
 			}
 		}
 	}
@@ -1994,7 +2071,10 @@ struct ThreatList {
 
 impl Default for ThreatList {
 	fn default() -> Self {
-		Self { keys: [0; crate::nnue_threats::MAX_THREATS], len: 0 }
+		Self {
+			keys: [0; crate::nnue_threats::MAX_THREATS],
+			len: 0,
+		}
 	}
 }
 
@@ -2008,10 +2088,14 @@ impl ThreatList {
 				threats[c][t] = board.piece_type_attacks(color, pt);
 			}
 		}
-		crate::nnue_threats::for_each_threat(&threats, &piece_bitboards(board), |a, from, q, to| {
-			list.keys[list.len] = crate::nnue_threats::pack(a, from, q, to);
-			list.len += 1;
-		});
+		crate::nnue_threats::for_each_threat(
+			&threats,
+			&piece_bitboards(board),
+			|a, from, q, to| {
+				list.keys[list.len] = crate::nnue_threats::pack(a, from, q, to);
+				list.len += 1;
+			},
+		);
 		// `for_each_threat` goes attacker by attacker, square by square, target by target: already in key order
 		debug_assert!(list.keys[..list.len].is_sorted());
 		list
@@ -2024,8 +2108,14 @@ impl ThreatList {
 
 /// `board`'s pieces as [colour][type] bitboards (White = 0; Pawn..King)
 fn piece_bitboards(board: &Board) -> [[Bitboard; 6]; 2] {
-	const TYPES: [PieceType; 6] =
-		[PieceType::Pawn, PieceType::Knight, PieceType::Bishop, PieceType::Rook, PieceType::Queen, PieceType::King];
+	const TYPES: [PieceType; 6] = [
+		PieceType::Pawn,
+		PieceType::Knight,
+		PieceType::Bishop,
+		PieceType::Rook,
+		PieceType::Queen,
+		PieceType::King,
+	];
 	let mut out = [[Bitboard::default(); 6]; 2];
 	for (c, color) in [Color::White, Color::Black].into_iter().enumerate() {
 		for (t, &pt) in TYPES.iter().enumerate() {
@@ -2055,7 +2145,16 @@ const MAX_DIRTY: usize = 96;
 /// `BEYOND[f][s]`: the squares past `s` on the line from `f` through `s` (empty when they're not on one line)
 static BEYOND: [[u64; 64]; 64] = {
 	let mut t = [[0u64; 64]; 64];
-	let dirs: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
+	let dirs: [(i32, i32); 8] = [
+		(1, 0),
+		(-1, 0),
+		(0, 1),
+		(0, -1),
+		(1, 1),
+		(1, -1),
+		(-1, 1),
+		(-1, -1),
+	];
 	let mut f = 0;
 	while f < 64 {
 		let mut d = 0;
@@ -2105,7 +2204,11 @@ struct ThreatWalk {
 impl ThreatWalk {
 	fn of(board: &Board) -> Self {
 		let bbs = piece_bitboards(board);
-		let mut walk = Self { pieces: [[0; 6]; 2], occ: 0, mailbox: [12; 64] };
+		let mut walk = Self {
+			pieces: [[0; 6]; 2],
+			occ: 0,
+			mailbox: [12; 64],
+		};
 		for c in 0..2 {
 			for t in 0..6 {
 				let mut b = bbs[c][t].0;
@@ -2144,7 +2247,16 @@ impl ThreatWalk {
 
 	/// Puts piece `a` on the empty square `sq` (`on`) or takes it off. The pairs that appear go to `appear`, the ones
 	/// that go to `vanish`; false if either list would overflow.
-	fn toggle(&mut self, a: usize, sq: u8, on: bool, appear: &mut [u32], na: &mut usize, vanish: &mut [u32], nv: &mut usize) -> bool {
+	fn toggle(
+		&mut self,
+		a: usize,
+		sq: u8,
+		on: bool,
+		appear: &mut [u32],
+		na: &mut usize,
+		vanish: &mut [u32],
+		nv: &mut usize,
+	) -> bool {
 		use crate::attacking::*;
 		use crate::nnue_threats::pack;
 		let s = Square::new(sq);
@@ -2158,7 +2270,8 @@ impl ThreatWalk {
 		for c in 0..2 {
 			let view = Bitboard(self.view(c));
 			let p = &self.pieces[c];
-			let mut from = (get_bishop_attacks(s, view).0 & (p[2] | p[4])) | (get_rook_attacks(s, view).0 & (p[3] | p[4]));
+			let mut from = (get_bishop_attacks(s, view).0 & (p[2] | p[4]))
+				| (get_rook_attacks(s, view).0 & (p[3] | p[4]));
 			from &= !bit;
 			while from != 0 {
 				let f = from.trailing_zeros() as u8;
@@ -2181,7 +2294,10 @@ impl ThreatWalk {
 				attackers[c * 3 + 1] = get_knight_attacks(s).0 & walk.pieces[c][1];
 				attackers[c * 3 + 2] = get_king_attacks(s).0 & walk.pieces[c][5];
 			}
-			count += attackers.iter().map(|b| b.count_ones() as usize).sum::<usize>();
+			count += attackers
+				.iter()
+				.map(|b| b.count_ones() as usize)
+				.sum::<usize>();
 			if count > room {
 				return false;
 			}
@@ -2218,7 +2334,11 @@ impl ThreatWalk {
 		for &(attacker, f) in &sliders[..n] {
 			let attacker = attacker as usize;
 			// its pair with the piece on `sq`: there only while the piece is
-			let (with, past, n_with, n_past) = if on { (&mut *appear, &mut *vanish, &mut *na, &mut *nv) } else { (&mut *vanish, &mut *appear, &mut *nv, &mut *na) };
+			let (with, past, n_with, n_past) = if on {
+				(&mut *appear, &mut *vanish, &mut *na, &mut *nv)
+			} else {
+				(&mut *vanish, &mut *appear, &mut *nv, &mut *na)
+			};
 			if *n_with >= with.len() {
 				return false;
 			}
@@ -2233,7 +2353,11 @@ impl ThreatWalk {
 			// its enemy king), nearest first
 			let mut ray = BEYOND[f as usize][sq as usize] & self.occ;
 			while ray != 0 {
-				let to = if sq > f { ray.trailing_zeros() as u8 } else { 63 - ray.leading_zeros() as u8 };
+				let to = if sq > f {
+					ray.trailing_zeros() as u8
+				} else {
+					63 - ray.leading_zeros() as u8
+				};
 				ray ^= 1u64 << to;
 				if *n_past >= past.len() {
 					return false;
@@ -2297,7 +2421,10 @@ impl<const H: usize> Network<H> {
 		if THREATS && let Some(params) = self.parameters {
 			self.ensure_threats(params, board);
 			let entry = &self.stack[self.index];
-			for (out, t) in [(&mut sum.white, &entry.threat.white), (&mut sum.black, &entry.threat.black)] {
+			for (out, t) in [
+				(&mut sum.white, &entry.threat.white),
+				(&mut sum.black, &entry.threat.black),
+			] {
 				for (o, &v) in out.iter_mut().zip(t.iter()) {
 					*o = o.wrapping_add(v);
 				}
@@ -2376,7 +2503,13 @@ impl<const H: usize> Network<H> {
 		if THREATS {
 			self.ensure_threats(params, board);
 			let entry = &self.stack[self.index];
-			return forward::output_with(&entry.accumulator, Some(&entry.threat), board.side_to_move(), &params, stack);
+			return forward::output_with(
+				&entry.accumulator,
+				Some(&entry.threat),
+				board.side_to_move(),
+				&params,
+				stack,
+			);
 		}
 
 		let acc = &self.stack[self.index].accumulator;
@@ -2405,15 +2538,28 @@ impl<const H: usize> Network<H> {
 		// between doesn't matter; only whether each perspective's mirroring is the same as there.
 		let base_at = before.iter().rposition(|p| p.threat_ok);
 		let (mut gone, mut new) = (0, 0);
-		let mut walked = base_at.is_some_and(|k| before[k].threat_flip.iter().zip(flip).any(|(&a, b)| a == b));
+		let mut walked =
+			base_at.is_some_and(|k| before[k].threat_flip.iter().zip(flip).any(|(&a, b)| a == b));
 		if walked {
 			let mut walk = ThreatWalk::of(board);
 			let k = base_at.unwrap();
 			'plies: for e in std::iter::once(&*entry).chain(before[k + 1..].iter().rev()) {
 				let (added, n_added, removed, n_removed) = e.delta.changes();
-				for (on, &(piece, sq)) in added[..n_added].iter().map(|x| (false, x)).chain(removed[..n_removed].iter().map(|x| (true, x))) {
+				for (on, &(piece, sq)) in added[..n_added]
+					.iter()
+					.map(|x| (false, x))
+					.chain(removed[..n_removed].iter().map(|x| (true, x)))
+				{
 					let a = piece.color() as usize * 6 + piece.piece_type() as usize;
-					if !walk.toggle(a, sq as u8, on, &mut scratch.gone, &mut gone, &mut scratch.new, &mut new) {
+					if !walk.toggle(
+						a,
+						sq as u8,
+						on,
+						&mut scratch.gone,
+						&mut gone,
+						&mut scratch.new,
+						&mut new,
+					) {
 						walked = false;
 						break 'plies;
 					}
@@ -2424,7 +2570,10 @@ impl<const H: usize> Network<H> {
 			if walked {
 				let mut i = 0;
 				while i < new {
-					if let Some(j) = scratch.gone[..gone].iter().position(|&g| g == scratch.new[i]) {
+					if let Some(j) = scratch.gone[..gone]
+						.iter()
+						.position(|&g| g == scratch.new[i])
+					{
 						gone -= 1;
 						scratch.gone[j] = scratch.gone[gone];
 						new -= 1;
@@ -2436,7 +2585,6 @@ impl<const H: usize> Network<H> {
 			}
 		}
 
-		let zero = [0i16; H];
 		let mut list = None;
 		for (p, persp) in [Color::White, Color::Black].into_iter().enumerate() {
 			let out = match persp {
@@ -2446,17 +2594,25 @@ impl<const H: usize> Network<H> {
 			match base_at.map(|k| &before[k]) {
 				Some(b) if walked && b.threat_flip[p] == flip[p] => {
 					let na = threat_rows_of(&scratch.new[..new], persp, flip[p], &mut scratch.add);
-					let ns = threat_rows_of(&scratch.gone[..gone], persp, flip[p], &mut scratch.sub);
+					let ns =
+						threat_rows_of(&scratch.gone[..gone], persp, flip[p], &mut scratch.sub);
 					let input = match persp {
 						Color::White => &b.threat.white,
 						Color::Black => &b.threat.black,
 					};
-					forward::replay_threat_rows(input, out, params, &scratch.add[..na], &scratch.sub[..ns]);
+					forward::replay_threat_rows(
+						input,
+						out,
+						params,
+						&scratch.add[..na],
+						&scratch.sub[..ns],
+					);
 				}
 				_ => {
 					let list = list.get_or_insert_with(|| ThreatList::of(board));
 					let na = threat_rows_of(list.as_slice(), persp, flip[p], &mut scratch.add);
-					forward::replay_threat_rows(&zero, out, params, &scratch.add[..na], &[]);
+					// (zeroed only here: most calls take the replay branch and never need it)
+					forward::replay_threat_rows(&[0i16; H], out, params, &scratch.add[..na], &[]);
 				}
 			}
 		}
@@ -2748,12 +2904,13 @@ impl Default for NNUE {
 #[cfg_attr(feature = "threats", allow(unused_imports, dead_code))]
 mod tests {
 	use super::{
-		Accumulator, BIG_PARAMS, DEFAULT_NET, KingSlot, MoveDelta, NNUE, NNUEParams, NetSize,
-		L1, L2, L2_IN, Network, QA, QH, QL1, SCALE, SMALL_PARAMS, STACKS, active_net, forward, king_slot, king_slots,
-		set_net, try_init_embedded,
+		Accumulator, BIG_PARAMS, DEFAULT_NET, KingSlot, L1, L2, L2_IN, MoveDelta, NNUE, NNUEParams,
+		NetSize, Network, QA, QH, QL1, SCALE, SMALL_PARAMS, STACKS, active_net, forward, king_slot,
+		king_slots, set_net, try_init_embedded,
 	};
 	use crate::board::Board;
 	use crate::board::generate_moves::AllMoves;
+	use crate::board::make_move::UpdateThreats;
 	use crate::types::{
 		color::Color,
 		moves::Move,
@@ -2761,7 +2918,6 @@ mod tests {
 		square::Square,
 	};
 	use std::sync::Mutex;
-	use crate::board::make_move::UpdateThreats;
 
 	/// The active net is a global; tests that change it take this so they don't race
 	static NET_LOCK: Mutex<()> = Mutex::new(());
@@ -2804,11 +2960,18 @@ mod tests {
 			let fresh_threats = crate::board::piece_threats_of(&pieces);
 			for (c, color) in [Color::White, Color::Black].into_iter().enumerate() {
 				for (t, pt) in PieceType::ALL.into_iter().enumerate() {
-					assert_eq!(board.piece_type_attacks(color, pt), fresh_threats[c][t], "piece threats differ, {board}");
+					assert_eq!(
+						board.piece_type_attacks(color, pt),
+						fresh_threats[c][t],
+						"piece threats differ, {board}"
+					);
 				}
 			}
 			let (t, ft) = (&net.stack[net.index].threat, &fresh.stack[0].threat);
-			assert!(t.white == ft.white && t.black == ft.black, "threat accumulator differs, {board}");
+			assert!(
+				t.white == ft.white && t.black == ft.black,
+				"threat accumulator differs, {board}"
+			);
 		}
 		assert_eq!(incremental, refreshed, "{board}");
 	}
@@ -2817,7 +2980,8 @@ mod tests {
 	#[cfg(feature = "threats")]
 	fn random_params<const H: usize>(mut seed: u64) -> &'static NNUEParams<H> {
 		use std::alloc::{Layout, alloc_zeroed};
-		let p = unsafe { &mut *(alloc_zeroed(Layout::new::<NNUEParams<H>>()) as *mut NNUEParams<H>) };
+		let p =
+			unsafe { &mut *(alloc_zeroed(Layout::new::<NNUEParams<H>>()) as *mut NNUEParams<H>) };
 		for row in p.input_weights.iter_mut() {
 			for w in row.iter_mut() {
 				*w = (next(&mut seed) % 97) as i16 - 48;
@@ -3118,7 +3282,9 @@ mod tests {
 			let w1 = p.l1_stack(stack);
 			let l1: Vec<i64> = (0..L1)
 				.map(|j| {
-					let dot: i64 = (0..H).map(|i| x[i] * w1[(i / 4) * L1 * 4 + j * 4 + i % 4] as i64).sum();
+					let dot: i64 = (0..H)
+						.map(|i| x[i] * w1[(i / 4) * L1 * 4 + j * 4 + i % 4] as i64)
+						.sum();
 					p.l1_biases[stack][j] as i64 + dot
 				})
 				.collect();
@@ -3135,11 +3301,17 @@ mod tests {
 				})
 				.collect();
 			let out: i64 = p.l3_biases[stack] as i64
-				+ (0..L2).map(|k| h2[k] * p.l3_weights[stack][k] as i64).sum::<i64>() / QH as i64;
+				+ (0..L2)
+					.map(|k| h2[k] * p.l3_weights[stack][k] as i64)
+					.sum::<i64>()
+					/ QH as i64;
 			(out * SCALE as i64 / one) as i32
 		}
 		fn check<const H: usize>(mut net: Network<H>) {
-			for fen in FENS.iter().chain(&["8/8/4k3/8/8/3K4/8/8 w - - 0 1", "8/5k2/8/3q4/8/2K5/8/7R b - - 0 1"]) {
+			for fen in FENS.iter().chain(&[
+				"8/8/4k3/8/8/3K4/8/8 w - - 0 1",
+				"8/5k2/8/3q4/8/2K5/8/7R b - - 0 1",
+			]) {
 				let board = Board::parse_fen_string(fen).unwrap();
 				net.reset(&board);
 				let params = net.parameters.unwrap();
@@ -3171,7 +3343,11 @@ mod tests {
 				for j in 0..L1 {
 					for i in 0..H {
 						let file = bytes[start + (stack * L1 + j) * H + i] as i8;
-						assert_eq!(grouped[(i / 4) * L1 * 4 + j * 4 + i % 4], file, "stack {stack} neuron {j} input {i}");
+						assert_eq!(
+							grouped[(i / 4) * L1 * 4 + j * 4 + i % 4],
+							file,
+							"stack {stack} neuron {j} input {i}"
+						);
 					}
 				}
 			}
@@ -3181,13 +3357,23 @@ mod tests {
 				for k in 0..L2 {
 					for j in 0..L2_IN {
 						let file = bytes[start + (stack * L2 + k) * L2_IN + j] as i8;
-						assert_eq!(transposed[j * L2 + k], file, "l2 stack {stack} neuron {k} input {j}");
+						assert_eq!(
+							transposed[j * L2 + k],
+							file,
+							"l2 stack {stack} neuron {k} input {j}"
+						);
 					}
 				}
 			}
 		}
 		assert!(try_init_embedded());
-		check(super::BIG_BYTES, &BIG_PARAMS.read().unwrap().clone().unwrap());
-		check(super::SMALL_BYTES, &SMALL_PARAMS.read().unwrap().clone().unwrap());
+		check(
+			super::BIG_BYTES,
+			&BIG_PARAMS.read().unwrap().clone().unwrap(),
+		);
+		check(
+			super::SMALL_BYTES,
+			&SMALL_PARAMS.read().unwrap().clone().unwrap(),
+		);
 	}
 }
