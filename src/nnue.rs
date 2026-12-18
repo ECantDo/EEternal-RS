@@ -1963,6 +1963,43 @@ fn threat_rows_of(keys: &[u32], persp: Color, flip: bool, out: &mut [usize]) -> 
 /// from zero instead
 const MAX_DIRTY: usize = 96;
 
+/// `BEYOND[f][s]`: the squares past `s` on the line from `f` through `s` (empty when they're not on one line)
+static BEYOND: [[u64; 64]; 64] = {
+	let mut t = [[0u64; 64]; 64];
+	let dirs: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
+	let mut f = 0;
+	while f < 64 {
+		let mut d = 0;
+		while d < 8 {
+			let (df, dr) = dirs[d];
+			// the squares from `f` along this direction, in order
+			let mut ray = [0usize; 8];
+			let mut n = 0;
+			let (mut file, mut rank) = ((f % 8) as i32 + df, (f / 8) as i32 + dr);
+			while file >= 0 && file < 8 && rank >= 0 && rank < 8 {
+				ray[n] = (rank * 8 + file) as usize;
+				n += 1;
+				file += df;
+				rank += dr;
+			}
+			let mut i = 0;
+			while i < n {
+				let mut past = 0u64;
+				let mut j = i + 1;
+				while j < n {
+					past |= 1u64 << ray[j];
+					j += 1;
+				}
+				t[f][ray[i]] = past;
+				i += 1;
+			}
+			d += 1;
+		}
+		f += 1;
+	}
+	t
+};
+
 /// The pieces, for working out which threat pairs moves change without listing them all (the way Stockfish's
 /// `do_move` finds its dirty threats): taking a piece off a square or putting one on changes only
 ///   * the pairs of the piece itself (it attacks from there)
@@ -2025,9 +2062,9 @@ impl ThreatWalk {
 		let bit = 1u64 << sq;
 		debug_assert_eq!(self.occ & bit != 0, !on);
 
-		// sliders whose rays reach `sq` (not the piece on it): their pairs are worked out before and after. A ray
-		// reaches `sq` the same whether or not it's occupied, so this is the same set both times.
-		let mut sliders = [(0u8, 0u8, 0u64); 16];
+		// sliders whose rays reach `sq` (not the piece on it). Putting a piece on `sq` or taking it off changes only
+		// their pair with `sq` and their pairs past `sq` on that same line; this set is the same either way.
+		let mut sliders = [(0u8, 0u8); 16];
 		let mut n = 0;
 		for c in 0..2 {
 			let view = Bitboard(self.view(c));
@@ -2037,8 +2074,7 @@ impl ThreatWalk {
 			while from != 0 {
 				let f = from.trailing_zeros() as u8;
 				from &= from - 1;
-				let attacker = self.mailbox[f as usize];
-				sliders[n] = (attacker, f, self.attacks(attacker as usize, f) & self.occ);
+				sliders[n] = (self.mailbox[f as usize], f);
 				n += 1;
 			}
 		}
@@ -2090,20 +2126,34 @@ impl ThreatWalk {
 			return false;
 		}
 
-		for &(attacker, f, before) in &sliders[..n] {
-			let after = self.attacks(attacker as usize, f) & self.occ;
-			for (mut b, out, len, on_board) in [(after & !before, &mut *appear, &mut *na, true), (before & !after, &mut *vanish, &mut *nv, false)] {
-				if b.count_ones() as usize > out.len() - *len {
+		for &(attacker, f) in &sliders[..n] {
+			let attacker = attacker as usize;
+			// its pair with the piece on `sq`: there only while the piece is
+			let (with, past, n_with, n_past) = if on { (&mut *appear, &mut *vanish, &mut *na, &mut *nv) } else { (&mut *vanish, &mut *appear, &mut *nv, &mut *na) };
+			if *n_with >= with.len() {
+				return false;
+			}
+			with[*n_with] = pack(attacker, f, a, sq);
+			*n_with += 1;
+			// the slider sees through its enemy king: one on `sq` doesn't block it
+			let enemy_king = (1 - attacker / 6) * 6 + 5;
+			if a == enemy_king {
+				continue;
+			}
+			// past `sq`: the pieces it reaches while `sq` is empty (up to and including the first one that isn't
+			// its enemy king), nearest first
+			let mut ray = BEYOND[f as usize][sq as usize] & self.occ;
+			while ray != 0 {
+				let to = if sq > f { ray.trailing_zeros() as u8 } else { 63 - ray.leading_zeros() as u8 };
+				ray ^= 1u64 << to;
+				if *n_past >= past.len() {
 					return false;
 				}
-				while b != 0 {
-					let to = b.trailing_zeros() as u8;
-					b &= b - 1;
-					// the piece there: `sq`'s is `a` (on the board only on its side of the change), the rest didn't move
-					let q = if to == sq { a } else { self.mailbox[to as usize] as usize };
-					debug_assert!(to != sq || on == on_board);
-					out[*len] = pack(attacker as usize, f, q, to);
-					*len += 1;
+				let q = self.mailbox[to as usize] as usize;
+				past[*n_past] = pack(attacker, f, q, to);
+				*n_past += 1;
+				if q != enemy_king {
+					break;
 				}
 			}
 		}
