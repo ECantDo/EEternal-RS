@@ -377,7 +377,7 @@ fn search<Node: NodeType>(
 			search_data
 				.shared_data
 				.tt
-				.store(hash, Move::NONE, tb_depth, score, bound, ply, tt_pv);
+				.store(hash, Move::NONE, tb_depth, score, Score::NONE, bound, ply, tt_pv);
 			return score;
 		}
 		if Node::PV {
@@ -393,10 +393,20 @@ fn search<Node: NodeType>(
 	let in_check: bool = search_data.board.in_check();
 	let correction: i32 = search_data.correction(ply);
 
+	// The raw NNUE eval: from the TT when this position's entry has one, else evaluated (Score::NONE in check).
+	// It's stored raw, so the correction below is always today's.
+	let raw_eval = if in_check {
+		Score::NONE
+	} else if tt_probe.static_eval != Score::NONE {
+		search_data.update_accumulators();
+		tt_probe.static_eval
+	} else {
+		search_data.evaluate()
+	};
+
 	let static_eval = if in_check {
 		-Score::INF
 	} else {
-		let raw_eval = search_data.evaluate();
 		// /32 failed SPRT (-33 with the fail-low fix), /64 passed
 		(raw_eval + correction).clamp(-Score::TB_WIN_IN_MAX + 1, Score::TB_WIN_IN_MAX - 1)
 	};
@@ -575,7 +585,7 @@ fn search<Node: NodeType>(
 			}
 			// Return score
 			if score >= prob_cut_beta {
-				search_data.shared_data.tt.store(hash, mv, depth - 3, score, Bound::Lower, ply, tt_pv);
+				search_data.shared_data.tt.store(hash, mv, depth - 3, score, raw_eval, Bound::Lower, ply, tt_pv);
 				return score - (prob_cut_beta - beta);
 			}
 		}
@@ -1023,7 +1033,7 @@ fn search<Node: NodeType>(
 		search_data
 			.shared_data
 			.tt
-			.store(hash, tt_move, depth, best_score, bound, ply, tt_pv);
+			.store(hash, tt_move, depth, best_score, raw_eval, bound, ply, tt_pv);
 
 		// =============================================================================================
 		// Update Correction History (pawn + non-pawn)

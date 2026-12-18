@@ -254,7 +254,7 @@ pub fn probe_dtz_cached(board: &Board, cache: &TranspositionTable) -> Option<i32
 		return Some(hit.tt_score);
 	}
 	let dtz = probe_dtz(board)?;
-	cache.store(key, check, 0, dtz, Bound::Exact, 0, false);
+	cache.store(key, check, 0, dtz, Score::NONE, Bound::Exact, 0, false);
 	Some(dtz)
 }
 

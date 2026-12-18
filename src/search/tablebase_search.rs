@@ -219,7 +219,7 @@ pub(crate) fn tablebase_search<Node: NodeType>(
 	search_data
 		.shared_data
 		.tt
-		.store(hash, tt_move, depth, best_score, bound, ply, tt_pv);
+		.store(hash, tt_move, depth, best_score, Score::NONE, bound, ply, tt_pv);
 
 	best_score
 }

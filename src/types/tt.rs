@@ -3,7 +3,7 @@ use crate::types::score::Score;
 use std::cell::UnsafeCell;
 #[cfg(feature = "nightly")]
 use std::hint::{Locality, prefetch_read};
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI16, AtomicU8, AtomicU64, Ordering};
 
 const AGE_CYCLE: u8 = 1 << 5;
 const AGE_MASK: u8 = AGE_CYCLE - 1;
@@ -110,8 +110,9 @@ impl TTEntry {
 }
 
 #[repr(align(32), C)]
-struct TTCluster {
-	entries: [AtomicU64; CLUSTER_SIZE],
+struct TTCluster { // 30 bytes, padded to 32
+	entries: [AtomicU64; CLUSTER_SIZE], // 8 bytes * 3 = 24
+	evals: [AtomicI16; CLUSTER_SIZE], // 2 byts * 3 = 6
 	// keys: u64,
 }
 
@@ -124,6 +125,7 @@ impl TTCluster {
 				AtomicU64::new(empty),
 				AtomicU64::new(empty),
 			],
+			evals: [AtomicI16::new(0), AtomicI16::new(0), AtomicI16::new(0)],
 		}
 	}
 
@@ -131,18 +133,22 @@ impl TTCluster {
 		TTEntry::from_bits(self.entries[i].load(Ordering::Relaxed))
 	}
 
-	fn store(&self, i: usize, entry: TTEntry) {
+	fn store(&self, i: usize, entry: TTEntry, static_eval: i16) {
 		self.entries[i].store(entry.to_bits(), Ordering::Relaxed);
+		self.evals[i].store(static_eval, Ordering::Relaxed);
 	}
 }
+
+const _: () = assert!(std::mem::size_of::<TTCluster>() == 32);
 
 pub struct ProbeResult {
 	pub score: Option<i32>, // a usable cutoff, as now
 	pub best_move: Move,
 	pub depth: i32,    // -1 if nothing found
 	pub tt_score: i32, // from_tt_score(entry.score), Score::NONE if nothing found
-	pub bound: Bound,  // Bound::None if nothing found
-	pub tt_pv: bool,	// Was this position a PV position at some point?
+	pub static_eval: i32,
+	pub bound: Bound, // Bound::None if nothing found
+	pub tt_pv: bool,  // Was this position a PV position at some point?
 }
 
 /// The clusters sit in an `UnsafeCell` so `resize` works through a shared reference (the UCI listener
@@ -239,6 +245,8 @@ impl TranspositionTable {
 				continue;
 			}
 
+			let static_eval: i32 = cluster.evals[i].load(Ordering::Relaxed) as i32;
+
 			// Found the entry for this position. Read everything it stores, up front:
 			// the stored score (adjusted for mate distance from this ply), its bound, and its depth.
 			let entry_depth = entry.depth as i32;
@@ -267,8 +275,9 @@ impl TranspositionTable {
 				// Always set when an entry was found, whether it allows a cutoff or not:
 				// singular extensions use these as a rough "how good was the TT move" estimate
 				tt_score,
+				static_eval,
 				bound,
-				tt_pv: entry.flags.tt_pv()
+				tt_pv: entry.flags.tt_pv(),
 			};
 		}
 
@@ -278,6 +287,7 @@ impl TranspositionTable {
 			best_move: Move::NONE,
 			depth: -1,
 			tt_score: Score::NONE,
+			static_eval: Score::NONE,
 			bound: Bound::None,
 			tt_pv: false,
 		}
@@ -289,6 +299,7 @@ impl TranspositionTable {
 		mv: Move,
 		depth: i32,
 		score: i32,
+		static_eval: i32,
 		bound: Bound,
 		ply: i32,
 		is_on_pv: bool,
@@ -336,6 +347,7 @@ impl TranspositionTable {
 		cluster.store(
 			target,
 			TTEntry::new(verify, mv, stored_score, depth_u8, bound, age, is_on_pv),
+			static_eval.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
 		);
 	}
 

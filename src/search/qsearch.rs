@@ -56,10 +56,19 @@ pub fn qsearch<Node: NodeType>(
 	let alpha_orig = alpha;
 	let mut stand_pat: i32;
 
+	// The raw NNUE eval: from the TT when this position's entry has one, else evaluated (Score::NONE in check)
+	let raw_eval = if in_check {
+		Score::NONE
+	} else if tt_probe.static_eval != Score::NONE {
+		search_data.update_accumulators();
+		tt_probe.static_eval
+	} else {
+		search_data.evaluate()
+	};
+
 	if in_check {
 		stand_pat = Score::mated_in(ply);
 	} else {
-		let raw_eval = search_data.evaluate();
 
 		// /32 failed SPRT (-33 with the fail-low fix), /64 passed
 		let correction: i32 = search_data.correction(ply);
@@ -81,7 +90,7 @@ pub fn qsearch<Node: NodeType>(
 			search_data
 				.shared_data
 				.tt
-				.store(hash, Move::NONE, 0, stand_pat, Bound::Lower, ply, tt_pv);
+				.store(hash, Move::NONE, 0, stand_pat, raw_eval, Bound::Lower, ply, tt_pv);
 			return stand_pat;
 		}
 		if stand_pat > alpha {
@@ -179,7 +188,7 @@ pub fn qsearch<Node: NodeType>(
 	search_data
 		.shared_data
 		.tt
-		.store(hash, best_move, 0, best_score, bound, ply, tt_pv);
+		.store(hash, best_move, 0, best_score, raw_eval, bound, ply, tt_pv);
 
 	best_score
 }

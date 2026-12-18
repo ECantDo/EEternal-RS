@@ -244,6 +244,13 @@ impl SearchData {
 		}
 	}
 
+	/// The eval came from the TT: still update this ply's accumulators, which the children build on
+	pub fn update_accumulators(&mut self) {
+		if self.nnue.is_active() {
+			self.nnue.update_accumulators(&self.board);
+		}
+	}
+
 	pub fn make_move(&mut self, mv: Move) {
 		self.nnue.push(mv, &self.board);
 		self.board.make_move::<UpdateThreats>(mv);

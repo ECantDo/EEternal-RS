@@ -2214,6 +2214,18 @@ impl<const H: usize> Network<H> {
 		self.index -= 1;
 	}
 
+	/// Brings this ply's accumulators up to date without running the net (the eval came from the TT): the children
+	/// all start from them, so skipping this would make every child redo this ply's update
+	fn update_accumulators(&mut self, board: &Board) {
+		let Some(params) = self.parameters else {
+			return;
+		};
+		self.ensure_accurate(&params, board);
+		if THREATS {
+			self.ensure_threats(params, board);
+		}
+	}
+
 	fn evaluate(&mut self, board: &Board) -> i32 {
 		let Some(params) = self.parameters else {
 			return 0;
@@ -2580,6 +2592,15 @@ impl NNUE {
 			self.small.evaluate(board)
 		} else {
 			self.big.evaluate(board)
+		}
+	}
+
+	/// The accumulators without the net's output (see `Network::update_accumulators`)
+	pub fn update_accumulators(&mut self, board: &Board) {
+		if self.use_small {
+			self.small.update_accumulators(board)
+		} else {
+			self.big.update_accumulators(board)
 		}
 	}
 }
