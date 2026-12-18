@@ -1546,7 +1546,9 @@ mod forward {
 			}
 		}
 
-		/// `out = input + sum(added rows) - sum(removed rows)`, i8 rows widened to i16, 32 lanes at a time
+		/// `out = input + sum(added rows) - sum(removed rows)`, i8 rows widened to i16.
+		/// 256 lanes (8 registers) at a time, as in the AVX2 version: independent adds instead of one chain, and an
+		/// added and a removed row go in together (i16 adds wrap, so the order doesn't change the result).
 		#[target_feature(enable = "avx512bw")]
 		pub unsafe fn threat_rows<const H: usize>(
 			input: *const i16,
@@ -1555,18 +1557,37 @@ mod forward {
 			add: &[usize],
 			sub: &[usize],
 		) {
+			const REGS: usize = 8;
+			const { assert!(H % (REGS * LANES) == 0) };
 			unsafe {
-				let row =
-					|r: &[i8; H], i: usize| _mm512_cvtepi8_epi16(_mm256_loadu_si256(r.as_ptr().add(i) as *const __m256i));
-				for i in (0..H).step_by(LANES) {
-					let mut v = load(input.add(i));
-					for &a in add {
-						v = _mm512_add_epi16(v, row(&w[a], i));
+				let row = |r: *const i8, k: usize| _mm512_cvtepi8_epi16(_mm256_loadu_si256(r.add(k * LANES) as *const __m256i));
+				let pairs = add.len().min(sub.len());
+				for base in (0..H).step_by(REGS * LANES) {
+					let mut v = [_mm512_setzero_si512(); REGS];
+					for (k, r) in v.iter_mut().enumerate() {
+						*r = load(input.add(base + k * LANES));
 					}
-					for &s in sub {
-						v = _mm512_sub_epi16(v, row(&w[s], i));
+					for j in 0..pairs {
+						let (a, s) = (w[add[j]].as_ptr().add(base), w[sub[j]].as_ptr().add(base));
+						for (k, r) in v.iter_mut().enumerate() {
+							*r = _mm512_add_epi16(*r, _mm512_sub_epi16(row(a, k), row(s, k)));
+						}
 					}
-					store(out.add(i), v);
+					for &x in &add[pairs..] {
+						let a = w[x].as_ptr().add(base);
+						for (k, r) in v.iter_mut().enumerate() {
+							*r = _mm512_add_epi16(*r, row(a, k));
+						}
+					}
+					for &x in &sub[pairs..] {
+						let s = w[x].as_ptr().add(base);
+						for (k, r) in v.iter_mut().enumerate() {
+							*r = _mm512_sub_epi16(*r, row(s, k));
+						}
+					}
+					for (k, r) in v.iter().enumerate() {
+						store(out.add(base + k * LANES), *r);
+					}
 				}
 			}
 		}
