@@ -619,6 +619,8 @@ fn search<Node: NodeType>(
 	let mut noisy_moves_tried: [Move; 16] = [Move::NONE; 16];
 	let mut noisy_moves_tried_len: usize = 0;
 
+	let moves_searched_limit = (params::LMP_BASE + depth2) >> (!improving as i32);
+
 	while let Some(mv) = picker.next(search_data) {
 		// Skip the excluded move
 		if mv == excluded {
@@ -719,7 +721,7 @@ fn search<Node: NodeType>(
 			&& is_quiet
 			&& best_score > -Score::MATE_IN_MAX
 			&& !mv.is_promotion()
-			&& (moves_searched as i32) >= (params::LMP_BASE + depth2) / (1 + !improving as i32)
+			&& moves_searched as i32 >= moves_searched_limit
 		{
 			picker.skip_quiets();
 			continue;
