@@ -1,11 +1,13 @@
 use super::{MAX_MOVES, moves::Move};
-use std::mem::MaybeUninit;
+use crate::search::see::SEE;
 use crate::types::score::Score;
+use std::mem::MaybeUninit;
 
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct MoveEntry {
 	ordering_score: i32, // 4
+	see_score: i16,      // 2
 	mv: Move,            // 2
 }
 
@@ -13,6 +15,7 @@ impl MoveEntry {
 	pub fn default() -> Self {
 		Self {
 			mv: Move::NONE,
+			see_score: SEE::NONE,
 			ordering_score: Score::ZERO,
 		}
 	}
@@ -23,6 +26,10 @@ impl MoveEntry {
 
 	pub fn score(&self) -> i32 {
 		self.ordering_score
+	}
+
+	pub fn see_score(&self) -> Option<i32> {
+		(self.see_score != SEE::NONE).then_some(self.see_score as i32)
 	}
 }
 /// Don't populate the list with 0 - only upto `len` will be populated and needed - don't waste cycles
@@ -50,7 +57,9 @@ impl MoveList {
 	#[inline]
 	fn as_mut_slice(&mut self) -> &mut [MoveEntry] {
 		// SAFETY: as in `as_slice`
-		unsafe { std::slice::from_raw_parts_mut(self.moves.as_mut_ptr() as *mut MoveEntry, self.len) }
+		unsafe {
+			std::slice::from_raw_parts_mut(self.moves.as_mut_ptr() as *mut MoveEntry, self.len)
+		}
 	}
 
 	pub const fn is_empty(&self) -> bool {
@@ -69,6 +78,7 @@ impl MoveList {
 		debug_assert!(self.len < MAX_MOVES, "Move list overflow");
 		self.moves[self.len] = MaybeUninit::new(MoveEntry {
 			mv,
+			see_score: SEE::NONE,
 			ordering_score: Score::ZERO,
 		});
 		self.len += 1;
@@ -111,6 +121,11 @@ impl MoveList {
 
 	pub fn set_score(&mut self, idx: usize, score: i32) {
 		self.as_mut_slice()[idx].ordering_score = score;
+	}
+
+	pub fn set_see(&mut self, idx: usize, see: i32) {
+		debug_assert!(see.abs() < i16::MAX as i32);
+		self.as_mut_slice()[idx].see_score = see as i16;
 	}
 }
 

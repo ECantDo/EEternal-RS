@@ -549,7 +549,9 @@ fn search<Node: NodeType>(
 				break;
 			}
 
-			if search_data.board.see(mv) < prob_cut_beta - static_eval {
+			let see_score = move_picker.last_see().unwrap_or_else(|| search_data.board.see(mv));
+
+			if see_score < prob_cut_beta - static_eval {
 				continue;
 			}
 
@@ -695,6 +697,7 @@ fn search<Node: NodeType>(
 		search_data.stack[ply].moved_piece = moved_piece;
 		search_data.stack[ply].moved_to = mv.to();
 
+
 		// =========================================================================================
 		// SEE Pruning
 		if !Node::ROOT // Doing things at the root is bad
@@ -708,7 +711,8 @@ fn search<Node: NodeType>(
 			} else {
 				params::SEE_NOISY_MARGIN * depth2
 			};
-			if search_data.board.see(mv) < threshold {
+			let see_score = picker.last_see().unwrap_or_else(|| search_data.board.see(mv));
+			if see_score < threshold {
 				continue;
 			}
 		}

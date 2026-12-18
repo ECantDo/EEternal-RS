@@ -42,7 +42,7 @@ pub fn qsearch<Node: NodeType>(
 	if let Some(score) = tt_probe.score {
 		return score;
 	}
-	
+
 	let tt_pv = Node::PV || tt_probe.tt_pv;
 
 	if search_data.time_manager.check_time(search_data)

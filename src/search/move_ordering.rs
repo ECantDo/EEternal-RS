@@ -30,6 +30,7 @@ impl<'a> OrderedMoves<'a> {
 				TT_VALUE
 			} else if mv.is_capture() {
 				let see = search_data.board.see(mv);
+				self.move_list.set_see(idx, see);
 				if see < 0 {
 					NEGATIVE_SEE_CAPTURE_VALUE + see
 				} else {
@@ -135,6 +136,8 @@ pub struct MovePicker {
 	noisy_end: usize,
 	/// Set by LMP: only quiet promotions are still wanted from the quiet stage
 	skip_quiets: bool,
+	/// The SEE of the move `next` returned last, if the noisy stage worked it out
+	last_see: Option<i32>,
 }
 
 impl MovePicker {
@@ -149,7 +152,15 @@ impl MovePicker {
 			good_end: 0,
 			noisy_end: 0,
 			skip_quiets: false,
+			last_see: None,
 		}
+	}
+
+	/// The SEE of the move `next` just returned: the one the capture stage already worked out, or None (the TT
+	/// move, killers and quiets, which were never scored by SEE)
+	#[inline]
+	pub fn last_see(&self) -> Option<i32> {
+		self.last_see
 	}
 
 	/// LMP has started pruning quiets, and it keeps pruning every later one (its condition can't
@@ -161,6 +172,8 @@ impl MovePicker {
 
 	pub fn next(&mut self, search_data: &SearchData) -> Option<Move> {
 		let board = &search_data.board;
+		// only the list's own entries carry one (`select_next` sets it)
+		self.last_see = None;
 
 		loop {
 			match self.stage {
@@ -181,6 +194,7 @@ impl MovePicker {
 					let mut good_end = 0;
 					for i in 0..self.moves.len() {
 						let see = board.see(self.moves.get(i).mv());
+						self.moves.set_see(i, see);
 						self.moves.set_score(i, see);
 						if see >= 0 {
 							self.moves.swap(i, good_end);
@@ -299,9 +313,10 @@ impl MovePicker {
 
 		let best_idx = best_idx?;
 		self.moves.swap(self.idx, best_idx);
-		let mv = self.moves.get(self.idx).mv();
+		let entry = self.moves.get(self.idx);
+		self.last_see = entry.see_score();
 		self.idx += 1;
-		Some(mv)
+		Some(entry.mv())
 	}
 
 	/// Selection sort step within `idx..end`: move the best remaining entry to `idx` and return it.
@@ -319,9 +334,10 @@ impl MovePicker {
 		}
 
 		self.moves.swap(self.idx, best_idx);
-		let mv = self.moves.get(self.idx).mv();
+		let entry = self.moves.get(self.idx);
+		self.last_see = entry.see_score();
 		self.idx += 1;
-		Some(mv)
+		Some(entry.mv())
 	}
 }
 

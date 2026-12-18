@@ -9,6 +9,12 @@ use crate::{
 	},
 };
 
+pub struct SEE;
+
+impl SEE {
+	pub const NONE: i16 = i16::MIN;
+}
+
 /// Material values used only for SEE — a separate scale from evaluation.
 /// The king gets a large sentinel so a king "recapture" is never treated as
 /// a good trade inside the exchange, even though its real eval value is 0.
@@ -19,7 +25,7 @@ fn see_value(pt: PieceType) -> i32 {
 		PieceType::Bishop => crate::params::SEE_BISHOP_VALUE,
 		PieceType::Rook => crate::params::SEE_ROOK_VALUE,
 		PieceType::Queen => crate::params::SEE_QUEEN_VALUE,
-		PieceType::King => 20000,
+		PieceType::King => 20_000,
 		PieceType::None => 0,
 	}
 }
