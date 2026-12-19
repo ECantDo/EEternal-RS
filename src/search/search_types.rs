@@ -211,7 +211,12 @@ impl SearchData {
 		let p1 = &self.stack[ply - 1];
 		let p2 = &self.stack[ply - 2];
 		(self.pawn_correction_history.get(stm, self.board.pawn_key())
-			+ self.continuation_correction_history.get(p2.moved_piece, p2.moved_to, p1.moved_piece, p1.moved_to) as i32
+			+ self.continuation_correction_history.get(
+				p2.moved_piece,
+				p2.moved_to,
+				p1.moved_piece,
+				p1.moved_to,
+			) as i32
 			+ self
 				.correction_history
 				.get(stm, self.board.non_pawn_key(Color::White))
@@ -224,9 +229,16 @@ impl SearchData {
 	/// Moves all three corrections toward the search result
 	pub fn update_correction(&mut self, bonus: i32, ply: i32) {
 		let stm = self.board.side_to_move();
-		let (p1_piece, p1_to) = (self.stack[ply - 1].moved_piece, self.stack[ply - 1].moved_to);
-		let (p2_piece, p2_to) = (self.stack[ply - 2].moved_piece, self.stack[ply - 2].moved_to);
-		self.continuation_correction_history.update(p2_piece, p2_to, p1_piece, p1_to, bonus);
+		let (p1_piece, p1_to) = (
+			self.stack[ply - 1].moved_piece,
+			self.stack[ply - 1].moved_to,
+		);
+		let (p2_piece, p2_to) = (
+			self.stack[ply - 2].moved_piece,
+			self.stack[ply - 2].moved_to,
+		);
+		self.continuation_correction_history
+			.update(p2_piece, p2_to, p1_piece, p1_to, bonus);
 		let pawn_key = self.board.pawn_key();
 		let white_key = self.board.non_pawn_key(Color::White);
 		let black_key = self.board.non_pawn_key(Color::Black);
@@ -450,9 +462,8 @@ pub static LMR_TABLE: LazyLock<[[i32; MAX_PLY]; MAX_PLY]> = LazyLock::new(|| {
 	})
 });
 fn lmr_reduction(depth: i32, moves_searched: i32) -> i32 {
-	((crate::params::LMR_BASE
-		+ (depth.max(1) as f64).ln() * (moves_searched.max(1) as f64).ln()
-			/ crate::params::LMR_DIVISOR)
+	((params::LMR_BASE
+		+ (depth.max(1) as f64).ln() * (moves_searched.max(1) as f64).ln() / params::LMR_DIVISOR)
 		.max(0.0)
 		* 1024.0) as i32
 }
