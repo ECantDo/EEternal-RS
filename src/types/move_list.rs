@@ -119,6 +119,22 @@ impl MoveList {
 		self.as_mut_slice().swap(idx1, idx2);
 	}
 
+	/// Index of the first highest-scored entry in `start..end` (`start < end`). One pass with the best score kept
+	/// in a register: no bounds check or reload per entry.
+	#[inline]
+	pub fn best_index(&self, start: usize, end: usize) -> usize {
+		let entries = &self.as_slice()[start..end];
+		let mut best = 0;
+		let mut best_score = entries[0].ordering_score;
+		for (i, e) in entries.iter().enumerate().skip(1) {
+			if e.ordering_score > best_score {
+				best = i;
+				best_score = e.ordering_score;
+			}
+		}
+		start + best
+	}
+
 	pub fn set_score(&mut self, idx: usize, score: i32) {
 		self.as_mut_slice()[idx].ordering_score = score;
 	}

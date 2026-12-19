@@ -326,12 +326,7 @@ impl MovePicker {
 			return None;
 		}
 
-		let mut best_idx = self.idx;
-		for i in self.idx + 1..end {
-			if self.moves.get(i).score() > self.moves.get(best_idx).score() {
-				best_idx = i;
-			}
-		}
+		let best_idx = self.moves.best_index(self.idx, end);
 
 		self.moves.swap(self.idx, best_idx);
 		let entry = self.moves.get(self.idx);
