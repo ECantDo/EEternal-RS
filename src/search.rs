@@ -856,14 +856,28 @@ fn search<Node: NodeType>(
 
 			if !aborted && lmr_reductions > 0 && score > alpha {
 				// If lmr > 0; we cannot be in check, so don't add in the check extension
-				score = -search::<NonPV>(
-					search_data,
-					-alpha - 1,
-					-alpha,
-					depth + extentions - 1,
-					ply + 1,
-					!cut_node,
-				);
+
+				let new_reduction: i32 = if score <= alpha + params::LMR_SLIGHT_ABOVE {
+					2
+				} else if score >= alpha + params::LMR_BIG_ABOVE + depth * 2 {
+					0
+				} else {
+					1
+				};
+
+				// Only re-search if it's deeper than the reduced search we just did;
+				// the same depth again would give the same answer
+				let re_depth = depth + extentions - new_reduction;
+				if re_depth > new_depth {
+					score = -search::<NonPV>(
+						search_data,
+						-alpha - 1,
+						-alpha,
+						re_depth,
+						ply + 1,
+						!cut_node,
+					);
+				}
 			}
 
 			// PVS re-search at full window if this move raised alpha, and we're on a PV node
