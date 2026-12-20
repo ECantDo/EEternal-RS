@@ -127,9 +127,13 @@ impl NetSize {
 	}
 }
 
-/// The big net with SIMD (AVX2, or wasm's simd128), the small one on the scalar path (`target_feature` is a compile-time flag: the release
+/// The big net with SIMD (AVX2, wasm's simd128 or ARM's NEON), the small one on the scalar path (`target_feature` is a compile-time flag: the release
 /// builds for x86-64-v2 have no AVX2, `target-cpu=native` builds on an AVX2 machine do)
-pub const DEFAULT_NET: NetSize = if cfg!(any(target_feature = "avx2", target_feature = "simd128")) {
+pub const DEFAULT_NET: NetSize = if cfg!(any(
+	target_feature = "avx2",
+	target_feature = "simd128",
+	all(target_arch = "aarch64", target_feature = "neon")
+)) {
 	NetSize::Big
 } else {
 	NetSize::Small
@@ -543,11 +547,9 @@ fn king_slots(board: &Board) -> [KingSlot; 2] {
 	]
 }
 
-/// Feature add/remove and the output dot-product, with AVX2 and wasm simd128
+/// Feature add/remove and the output dot-product, with AVX2 / AVX-512, wasm simd128 and ARM NEON
 /// backends selected at compile time and a portable scalar fallback otherwise.
-/// This is the same split Reckless uses (`mod forward { mod vectorized; mod scalar; }`),
-/// just without a neon branch - add that the same way if/when you need it,
-/// following the `simd128` module (also 128-bit) as a template.
+/// This is the same split Reckless uses (`mod forward { mod vectorized; mod scalar; }`).
 
 ///
 /// AVX2 only activates if the crate is actually *compiled* with it enabled -
@@ -619,7 +621,13 @@ mod forward {
 			avx2::rows::<H>(cache, cache, out, params, add, sub);
 			#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 			simd128::rows::<H>(cache, cache, out, params, add, sub);
-			#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
+			#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+			neon::rows::<H>(cache, cache, out, params, add, sub);
+			#[cfg(not(any(
+				target_feature = "avx2",
+				target_feature = "simd128",
+				all(target_arch = "aarch64", target_feature = "neon")
+			)))]
 			scalar::rows::<H>(cache, cache, out, params, add, sub);
 		}
 	}
@@ -641,7 +649,13 @@ mod forward {
 			avx2::rows::<H>(input.as_ptr(), out, out, params, add, sub);
 			#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 			simd128::rows::<H>(input.as_ptr(), out, out, params, add, sub);
-			#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
+			#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+			neon::rows::<H>(input.as_ptr(), out, out, params, add, sub);
+			#[cfg(not(any(
+				target_feature = "avx2",
+				target_feature = "simd128",
+				all(target_arch = "aarch64", target_feature = "neon")
+			)))]
 			scalar::rows::<H>(input.as_ptr(), out, out, params, add, sub);
 		}
 	}
@@ -663,7 +677,13 @@ mod forward {
 			avx2::threat_rows::<H>(input, out, w, add, sub);
 			#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 			simd128::threat_rows::<H>(input, out, w, add, sub);
-			#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
+			#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+			neon::threat_rows::<H>(input, out, w, add, sub);
+			#[cfg(not(any(
+				target_feature = "avx2",
+				target_feature = "simd128",
+				all(target_arch = "aarch64", target_feature = "neon")
+			)))]
 			scalar::threat_rows::<H>(input, out, w, add, sub);
 		}
 	}
@@ -692,7 +712,13 @@ mod forward {
 		}
 		#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 		simd128::add_sub(out, input, params, add, sub);
-		#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
+		#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+		neon::add_sub(out, input, params, add, sub);
+		#[cfg(not(any(
+			target_feature = "avx2",
+			target_feature = "simd128",
+			all(target_arch = "aarch64", target_feature = "neon")
+		)))]
 		scalar::add_sub(out, input, params, add, sub);
 	}
 
@@ -720,7 +746,13 @@ mod forward {
 		}
 		#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 		simd128::add_sub2(out, input, params, add, sub1, sub2);
-		#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
+		#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+		neon::add_sub2(out, input, params, add, sub1, sub2);
+		#[cfg(not(any(
+			target_feature = "avx2",
+			target_feature = "simd128",
+			all(target_arch = "aarch64", target_feature = "neon")
+		)))]
 		scalar::add_sub2(out, input, params, add, sub1, sub2);
 	}
 
@@ -750,7 +782,13 @@ mod forward {
 		}
 		#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 		simd128::add2_sub2(out, input, params, add1, add2, sub1, sub2);
-		#[cfg(not(any(target_feature = "avx2", target_feature = "simd128")))]
+		#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+		neon::add2_sub2(out, input, params, add1, add2, sub1, sub2);
+		#[cfg(not(any(
+			target_feature = "avx2",
+			target_feature = "simd128",
+			all(target_arch = "aarch64", target_feature = "neon")
+		)))]
 		scalar::add2_sub2(out, input, params, add1, add2, sub1, sub2);
 	}
 
@@ -784,12 +822,21 @@ mod forward {
 
 		// 0..127 each: x[i] = (clamp(side[i]) * clamp(side[i + H/2]) + 256) >> 9 (rounded), stm's H/2 first
 		// Not zeroed first: the pairwise calls below write every byte before anything reads it
-		#[cfg(target_feature = "avx2")]
+		#[cfg(any(
+			target_feature = "avx2",
+			all(target_arch = "aarch64", target_feature = "neon")
+		))]
 		let mut x_buf = std::mem::MaybeUninit::<[u8; H]>::uninit();
 		// SAFETY: only written to until both halves are full (see above)
-		#[cfg(target_feature = "avx2")]
+		#[cfg(any(
+			target_feature = "avx2",
+			all(target_arch = "aarch64", target_feature = "neon")
+		))]
 		let x: &mut [u8; H] = unsafe { &mut *x_buf.as_mut_ptr() };
-		#[cfg(not(target_feature = "avx2"))]
+		#[cfg(not(any(
+			target_feature = "avx2",
+			all(target_arch = "aarch64", target_feature = "neon")
+		)))]
 		let x = &mut [0u8; H];
 		let (x_us, x_them) = x.split_at_mut(H / 2);
 
@@ -807,7 +854,24 @@ mod forward {
 			}
 			avx2::layer1(x, params.l1_stack(stack), &params.l1_biases[stack])
 		};
-		#[cfg(not(target_feature = "avx2"))]
+		#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+		let l1 = unsafe {
+			match threat_sides {
+				Some((t_us, t_them)) => {
+					neon::pairwise_sum(us, t_us, x_us);
+					neon::pairwise_sum(them, t_them, x_them);
+				}
+				None => {
+					neon::pairwise(us, x_us);
+					neon::pairwise(them, x_them);
+				}
+			}
+			neon::layer1(x, params.l1_stack(stack), &params.l1_biases[stack])
+		};
+		#[cfg(not(any(
+			target_feature = "avx2",
+			all(target_arch = "aarch64", target_feature = "neon")
+		)))]
 		let l1 = {
 			match threat_sides {
 				Some((t_us, t_them)) => {
@@ -868,7 +932,10 @@ mod forward {
 
 	// ---- scalar fallback: portable, relies on LLVM auto-vectorization ----
 	// Multilayer: wasm uses this module's pairwise + layer 1 (its row updates come from the simd128 module)
-	#[cfg(not(target_feature = "avx2"))]
+	#[cfg(not(any(
+		target_feature = "avx2",
+		all(target_arch = "aarch64", target_feature = "neon")
+	)))]
 	#[cfg_attr(target_feature = "simd128", allow(dead_code))]
 	mod scalar {
 		use super::{Accumulator, NNUEParams};
@@ -1203,6 +1270,289 @@ mod forward {
 				&w[sub1.1],
 				&w[sub2.1],
 			);
+		}
+	}
+
+	// ---- ARM NEON backend (aarch64, where NEON is always on): simd128's row updates at the same width
+	#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+	mod neon {
+		use super::{Accumulator, NNUEParams};
+		use crate::nnue::{L1, QA};
+		use std::arch::aarch64::*;
+
+		#[inline(always)]
+		unsafe fn load(src: *const i16) -> int16x8_t {
+			unsafe { vld1q_s16(src) }
+		}
+
+		#[inline(always)]
+		unsafe fn store(dst: *mut i16, v: int16x8_t) {
+			unsafe { vst1q_s16(dst, v) }
+		}
+
+		#[inline(always)]
+		unsafe fn load_i8(src: *const i8) -> int16x8_t {
+			unsafe { vmovl_s8(vld1_s8(src)) }
+		}
+
+		pub unsafe fn rows<const H: usize>(
+			input: *const i16,
+			out1: *mut i16,
+			out2: *mut i16,
+			params: &NNUEParams<H>,
+			add: &[usize],
+			sub: &[usize],
+		) {
+			let w = &params.input_weights;
+			unsafe {
+				for i in (0..H).step_by(8) {
+					let mut v = load(input.add(i));
+					for &a in add {
+						v = vaddq_s16(v, load(w[a].as_ptr().add(i)));
+					}
+					for &s in sub {
+						v = vsubq_s16(v, load(w[s].as_ptr().add(i)));
+					}
+					store(out1.add(i), v);
+					store(out2.add(i), v);
+				}
+			}
+		}
+
+		pub unsafe fn threat_rows<const H: usize>(
+			input: *const i16,
+			out: *mut i16,
+			w: &[[i8; H]],
+			add: &[usize],
+			sub: &[usize],
+		) {
+			unsafe {
+				for i in (0..H).step_by(8) {
+					let mut v = load(input.add(i));
+					for &a in add {
+						v = vaddq_s16(v, load_i8(w[a].as_ptr().add(i)));
+					}
+					for &s in sub {
+						v = vsubq_s16(v, load_i8(w[s].as_ptr().add(i)));
+					}
+					store(out.add(i), v);
+				}
+			}
+		}
+
+		fn add_sub_half<const H: usize>(
+			out: &mut [i16; H],
+			input: &[i16; H],
+			w_add: &[i16; H],
+			w_sub: &[i16; H],
+		) {
+			for i in (0..H).step_by(8) {
+				unsafe {
+					let acc = load(input.as_ptr().add(i));
+					let add = load(w_add.as_ptr().add(i));
+					let sub = load(w_sub.as_ptr().add(i));
+					store(out.as_mut_ptr().add(i), vsubq_s16(vaddq_s16(acc, add), sub));
+				}
+			}
+		}
+
+		fn add_sub2_half<const H: usize>(
+			out: &mut [i16; H],
+			input: &[i16; H],
+			w_add: &[i16; H],
+			w_sub1: &[i16; H],
+			w_sub2: &[i16; H],
+		) {
+			for i in (0..H).step_by(8) {
+				unsafe {
+					let acc = load(input.as_ptr().add(i));
+					let add = load(w_add.as_ptr().add(i));
+					let sub1 = load(w_sub1.as_ptr().add(i));
+					let sub2 = load(w_sub2.as_ptr().add(i));
+					let res = vsubq_s16(vaddq_s16(acc, add), vaddq_s16(sub1, sub2));
+					store(out.as_mut_ptr().add(i), res);
+				}
+			}
+		}
+
+		fn add2_sub2_half<const H: usize>(
+			out: &mut [i16; H],
+			input: &[i16; H],
+			w_add1: &[i16; H],
+			w_add2: &[i16; H],
+			w_sub1: &[i16; H],
+			w_sub2: &[i16; H],
+		) {
+			for i in (0..H).step_by(8) {
+				unsafe {
+					let acc = load(input.as_ptr().add(i));
+					let add1 = load(w_add1.as_ptr().add(i));
+					let add2 = load(w_add2.as_ptr().add(i));
+					let sub1 = load(w_sub1.as_ptr().add(i));
+					let sub2 = load(w_sub2.as_ptr().add(i));
+					let res =
+						vsubq_s16(vaddq_s16(acc, vaddq_s16(add1, add2)), vaddq_s16(sub1, sub2));
+					store(out.as_mut_ptr().add(i), res);
+				}
+			}
+		}
+
+		// Fused wrappers: each feature is (white index, black index), see `forward::indices`
+		pub fn add_sub<const H: usize>(
+			out: &mut Accumulator<H>,
+			input: &Accumulator<H>,
+			params: &NNUEParams<H>,
+			add: (usize, usize),
+			sub: (usize, usize),
+		) {
+			let w = &params.input_weights;
+			add_sub_half(&mut out.white, &input.white, &w[add.0], &w[sub.0]);
+			add_sub_half(&mut out.black, &input.black, &w[add.1], &w[sub.1]);
+		}
+
+		pub fn add_sub2<const H: usize>(
+			out: &mut Accumulator<H>,
+			input: &Accumulator<H>,
+			params: &NNUEParams<H>,
+			add: (usize, usize),
+			sub1: (usize, usize),
+			sub2: (usize, usize),
+		) {
+			let w = &params.input_weights;
+			add_sub2_half(
+				&mut out.white,
+				&input.white,
+				&w[add.0],
+				&w[sub1.0],
+				&w[sub2.0],
+			);
+			add_sub2_half(
+				&mut out.black,
+				&input.black,
+				&w[add.1],
+				&w[sub1.1],
+				&w[sub2.1],
+			);
+		}
+
+		pub fn add2_sub2<const H: usize>(
+			out: &mut Accumulator<H>,
+			input: &Accumulator<H>,
+			params: &NNUEParams<H>,
+			add1: (usize, usize),
+			add2: (usize, usize),
+			sub1: (usize, usize),
+			sub2: (usize, usize),
+		) {
+			let w = &params.input_weights;
+			add2_sub2_half(
+				&mut out.white,
+				&input.white,
+				&w[add1.0],
+				&w[add2.0],
+				&w[sub1.0],
+				&w[sub2.0],
+			);
+			add2_sub2_half(
+				&mut out.black,
+				&input.black,
+				&w[add1.1],
+				&w[add2.1],
+				&w[sub1.1],
+				&w[sub2.1],
+			);
+		}
+
+		#[inline(always)]
+		unsafe fn pair8(a: int16x8_t, b: int16x8_t) -> uint8x8_t {
+			unsafe {
+				let zero = vdupq_n_s16(0);
+				let qa = vdupq_n_s16(QA as i16);
+				let a = vreinterpretq_u16_s16(vminq_s16(vmaxq_s16(a, zero), qa));
+				let b = vreinterpretq_u16_s16(vminq_s16(vmaxq_s16(b, zero), qa));
+				vmovn_u16(vrshrq_n_u16::<9>(vmulq_u16(a, b)))
+			}
+		}
+
+		pub unsafe fn pairwise<const H: usize>(side: &[i16; H], out: &mut [u8]) {
+			debug_assert_eq!(out.len(), H / 2);
+			let s = side.as_ptr();
+			unsafe {
+				for i in (0..H / 2).step_by(8) {
+					vst1_u8(
+						out.as_mut_ptr().add(i),
+						pair8(load(s.add(i)), load(s.add(i + H / 2))),
+					);
+				}
+			}
+		}
+
+		pub unsafe fn pairwise_sum<const H: usize>(
+			side: &[i16; H],
+			extra: &[i16; H],
+			out: &mut [u8],
+		) {
+			debug_assert_eq!(out.len(), H / 2);
+			let (s, e) = (side.as_ptr(), extra.as_ptr());
+			unsafe {
+				for i in (0..H / 2).step_by(8) {
+					let a = vaddq_s16(load(s.add(i)), load(e.add(i)));
+					let b = vaddq_s16(load(s.add(i + H / 2)), load(e.add(i + H / 2)));
+					vst1_u8(out.as_mut_ptr().add(i), pair8(a, b));
+				}
+			}
+		}
+
+		#[inline(always)]
+		unsafe fn dot4(acc: int32x4_t, x: int8x16_t, w: int8x16_t) -> int32x4_t {
+			#[cfg(target_feature = "dotprod")]
+			unsafe {
+				vdotq_s32(acc, w, x)
+			}
+			#[cfg(not(target_feature = "dotprod"))]
+			unsafe {
+				// products fit i16 (127 * 128), and so does a pair of them; widen on the last add
+				let lo = vmull_s8(vget_low_s8(w), vget_low_s8(x));
+				let hi = vmull_high_s8(w, x);
+				vaddq_s32(acc, vpaddlq_s16(vpaddq_s16(lo, hi)))
+			}
+		}
+
+		pub unsafe fn layer1<const H: usize>(
+			x: &[u8; H],
+			weights: &[i8],
+			biases: &[i32; L1],
+		) -> [i32; L1] {
+			const { assert!(L1 == 16) };
+			debug_assert_eq!(weights.len(), H * L1);
+			unsafe {
+				let b = biases.as_ptr();
+				let mut acc = [
+					vld1q_s32(b),
+					vld1q_s32(b.add(4)),
+					vld1q_s32(b.add(8)),
+					vld1q_s32(b.add(12)),
+				];
+				let w = weights.as_ptr();
+				for g in 0..H / 4 {
+					let group =
+						u32::from_ne_bytes([x[4 * g], x[4 * g + 1], x[4 * g + 2], x[4 * g + 3]]);
+					if group == 0 {
+						continue;
+					}
+					let xs = vreinterpretq_s8_u32(vdupq_n_u32(group));
+					let wg = w.add(g * L1 * 4);
+					for (c, a) in acc.iter_mut().enumerate() {
+						*a = dot4(*a, xs, vld1q_s8(wg.add(16 * c)));
+					}
+				}
+				let mut sums = [0i32; L1];
+				let o = sums.as_mut_ptr();
+				for (c, a) in acc.iter().enumerate() {
+					vst1q_s32(o.add(4 * c), *a);
+				}
+				sums
+			}
 		}
 	}
 
