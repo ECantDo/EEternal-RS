@@ -143,7 +143,7 @@ pub const MAX_THREATS: usize = 256;
 
 /// `relative_index` as three lookups added up (the way Stockfish's `make_index` does it)
 struct IndexTables {
-	/// [attacker][attacked][from < to]: first feature of that kind of pair, or `LEFT_OUT`
+	/// \[attacker]\[attacked]\[from < to]: first feature of that kind of pair, or `LEFT_OUT`
 	pair: [[[u32; 2]; 12]; 12],
 	/// [attacker][from]: `Tables::square_offset`
 	square_offset: [[u32; 64]; 12],
