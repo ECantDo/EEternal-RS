@@ -173,6 +173,7 @@ impl TranspositionTable {
 		let cluster_bytes = size_of::<TTCluster>();
 		let num_clusters = (size_mb * 1024 * 1024 / cluster_bytes).max(1);
 		let mut clusters = Vec::with_capacity(num_clusters);
+		crate::platform::advise_huge_pages(clusters.as_ptr(), num_clusters * cluster_bytes);
 		clusters.resize_with(num_clusters, TTCluster::empty);
 		clusters
 	}

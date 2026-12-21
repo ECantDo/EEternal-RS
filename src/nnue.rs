@@ -259,6 +259,7 @@ fn params_from_bytes<const H: usize>(bytes: &[u8]) -> Result<&'static NNUEParams
 		if ptr.is_null() {
 			handle_alloc_error(layout);
 		}
+		crate::platform::advise_huge_pages(ptr, expected_len);
 		std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, expected_len);
 		Box::from_raw(ptr)
 	};
@@ -1967,17 +1968,37 @@ mod forward {
 				}
 
 				let x32 = x.as_ptr() as *const i32;
+				// Two sums per register, for every other group: a VNNI dot product takes ~5 cycles, and with one sum
+				// each would wait for the one before (four sums weren't faster)
 				let mut lo = _mm256_loadu_si256(sums.as_ptr() as *const __m256i); // neurons 0-7
 				let mut hi = _mm256_loadu_si256(sums.as_ptr().add(8) as *const __m256i); // 8-15
-				for &g in std::slice::from_raw_parts(groups.as_ptr() as *const u16, count) {
+				let (mut lo2, mut hi2) = (zero, zero);
+				let group = |g: u16| {
 					let g = g as usize;
-					let xg = _mm256_set1_epi32(x32.add(g).read_unaligned());
 					let w = weights.as_ptr().add(g * L1 * 4);
-					let w0 = _mm256_loadu_si256(w as *const __m256i);
-					let w1 = _mm256_loadu_si256(w.add(32) as *const __m256i);
+					(
+						_mm256_set1_epi32(x32.add(g).read_unaligned()),
+						_mm256_loadu_si256(w as *const __m256i),
+						_mm256_loadu_si256(w.add(32) as *const __m256i),
+					)
+				};
+				let groups = std::slice::from_raw_parts(groups.as_ptr() as *const u16, count);
+				let mut pairs = groups.chunks_exact(2);
+				for pair in &mut pairs {
+					let (xg, w0, w1) = group(pair[0]);
+					lo = dot4(lo, xg, w0);
+					hi = dot4(hi, xg, w1);
+					let (xg, w0, w1) = group(pair[1]);
+					lo2 = dot4(lo2, xg, w0);
+					hi2 = dot4(hi2, xg, w1);
+				}
+				if let &[g] = pairs.remainder() {
+					let (xg, w0, w1) = group(g);
 					lo = dot4(lo, xg, w0);
 					hi = dot4(hi, xg, w1);
 				}
+				lo = _mm256_add_epi32(lo, lo2);
+				hi = _mm256_add_epi32(hi, hi2);
 				_mm256_storeu_si256(sums.as_mut_ptr() as *mut __m256i, lo);
 				_mm256_storeu_si256(sums.as_mut_ptr().add(8) as *mut __m256i, hi);
 			}
@@ -2475,15 +2496,32 @@ fn piece_bitboards(board: &Board) -> [[Bitboard; 6]; 2] {
 	out
 }
 
-/// Rows (of `threat_weights`) of the threat pairs, for one perspective, written to the front of `out`; returns how many
-fn threat_rows_of(keys: &[u32], persp: Color, flip: bool, out: &mut [usize]) -> usize {
+/// Rows (of `weights`, the net's `threat_weights`) of the threat pairs, for one perspective, written to the front of
+/// `out`; returns how many
+fn threat_rows_of<const H: usize>(
+	keys: &[u32],
+	persp: Color,
+	flip: bool,
+	weights: &[[i8; H]],
+	out: &mut [usize],
+) -> usize {
+	debug_assert_eq!(weights.len(), crate::nnue_threats::THREAT_FEATURES);
 	let mut n = 0;
 	for &key in keys {
 		let (a, from, q, to) = crate::nnue_threats::unpack(key);
-		if let Some(i) = crate::nnue_threats::feature(persp, flip, a, from, q, to) {
-			out[n] = i;
-			n += 1;
+		let i = crate::nnue_threats::feature_or_past_end(persp, flip, a, from, q, to);
+		// The rows are all over a 68 MB table: start fetching each one now, they're only read once all are known. The
+		// first line is enough, the CPU's own prefetcher follows along the row. (A pair left out prefetches some
+		// address past the table, which is harmless.)
+		#[cfg(all(feature = "prefetch", target_arch = "x86_64"))]
+		// SAFETY: a prefetch never faults, whatever the address
+		unsafe {
+			use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+			_mm_prefetch::<_MM_HINT_T0>(weights.as_ptr().wrapping_add(i) as *const i8);
 		}
+		// Always written, only kept when the pair has a row
+		out[n] = i;
+		n += (i < weights.len()) as usize;
 	}
 	n
 }
@@ -2943,9 +2981,20 @@ impl<const H: usize> Network<H> {
 			};
 			match base_at.map(|k| &before[k]) {
 				Some(b) if walked && b.threat_flip[p] == flip[p] => {
-					let na = threat_rows_of(&scratch.new[..new], persp, flip[p], &mut scratch.add);
-					let ns =
-						threat_rows_of(&scratch.gone[..gone], persp, flip[p], &mut scratch.sub);
+					let na = threat_rows_of(
+						&scratch.new[..new],
+						persp,
+						flip[p],
+						&params.threat_weights,
+						&mut scratch.add,
+					);
+					let ns = threat_rows_of(
+						&scratch.gone[..gone],
+						persp,
+						flip[p],
+						&params.threat_weights,
+						&mut scratch.sub,
+					);
 					let input = match persp {
 						Color::White => &b.threat.white,
 						Color::Black => &b.threat.black,
@@ -2960,7 +3009,13 @@ impl<const H: usize> Network<H> {
 				}
 				_ => {
 					let list = list.get_or_insert_with(|| ThreatList::of(board));
-					let na = threat_rows_of(list.as_slice(), persp, flip[p], &mut scratch.add);
+					let na = threat_rows_of(
+						list.as_slice(),
+						persp,
+						flip[p],
+						&params.threat_weights,
+						&mut scratch.add,
+					);
 					// (zeroed only here: most calls take the replay branch and never need it)
 					forward::replay_threat_rows(&[0i16; H], out, params, &scratch.add[..na], &[]);
 				}

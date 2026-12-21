@@ -8,6 +8,28 @@ pub use std::time::Instant;
 #[cfg(target_arch = "wasm32")]
 pub use wasm::{Instant, set_host};
 
+/// Asks Linux to back a big allocation with 2 MB pages (the nets, the hash table)e
+/// Only a hint: does nothing on other systems, or where huge pages are turned off.
+pub fn advise_huge_pages<T>(ptr: *const T, bytes: usize) {
+	#[cfg(any(target_os = "linux", target_os = "android"))]
+	{
+		const HUGE_PAGE: usize = 2 << 20;
+		const MADV_HUGEPAGE: i32 = 14;
+		unsafe extern "C" {
+			fn madvise(addr: *mut std::ffi::c_void, length: usize, advice: i32) -> i32;
+		}
+		// Only the whole huge pages inside it: madvise wants a page-aligned start, and the rest couldn't use one
+		let start = (ptr as usize).next_multiple_of(HUGE_PAGE);
+		let end = (ptr as usize + bytes) & !(HUGE_PAGE - 1);
+		if start < end {
+			// SAFETY: the range is inside the caller's allocation, and this advice never changes what's in it
+			unsafe { madvise(start as *mut _, end - start, MADV_HUGEPAGE) };
+		}
+	}
+	#[cfg(not(any(target_os = "linux", target_os = "android")))]
+	let _ = (ptr, bytes);
+}
+
 /// `println!` for UCI output: on wasm the line goes to the embedder instead of stdout
 #[cfg(not(target_arch = "wasm32"))]
 #[macro_export]

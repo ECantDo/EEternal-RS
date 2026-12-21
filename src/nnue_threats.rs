@@ -131,6 +131,7 @@ const fn build() -> Tables {
 	t
 }
 
+#[cfg(test)]
 static TABLES: Tables = build();
 
 /// How many threat features there are (input rows of the threat block)
@@ -140,9 +141,59 @@ const _: () = assert!(THREAT_FEATURES == 66_864);
 /// Most attacker/attacked pairs a position can have (every piece attacking 8 occupied squares)
 pub const MAX_THREATS: usize = 256;
 
-/// Feature index of a pair already seen from the perspective: `attacker`/`attacked` are colour * 6 + type with colour
+/// `relative_index` as three lookups added up (the way Stockfish's `make_index` does it)
+struct IndexTables {
+	/// [attacker][attacked][from < to]: first feature of that kind of pair, or `LEFT_OUT`
+	pair: [[[u32; 2]; 12]; 12],
+	/// [attacker][from]: `Tables::square_offset`
+	square_offset: [[u32; 64]; 12],
+	/// [attacker][from][to]: how many squares it attacks from there come before `to`
+	below: [[[u8; 64]; 64]; 12],
+}
+
+/// Past every feature, whatever is added to it
+const LEFT_OUT: u32 = 1 << 30;
+
+static INDEX: IndexTables = {
+	let t = build();
+	let mut out = IndexTables {
+		pair: [[[LEFT_OUT; 2]; 12]; 12],
+		square_offset: t.square_offset,
+		below: [[[0; 64]; 64]; 12],
+	};
+	let mut attacker = 0;
+	while attacker < 12 {
+		let at = attacker % 6;
+		let mut attacked = 0;
+		while attacked < 12 {
+			let qt = attacked % 6;
+			let slot = MAP[at][qt];
+			if slot >= 0 {
+				let first = t.base[attacker] + ((attacked / 6) as u32 * TARGETS[at] as u32 + slot as u32) * t.count[attacker];
+				let enemy = attacker / 6 != attacked / 6;
+				let mutual = at == qt && (enemy || at != PAWN);
+				out.pair[attacker][attacked] = [first, if mutual { LEFT_OUT } else { first }];
+			}
+			attacked += 1;
+		}
+		let mut from = 0;
+		while from < 64 {
+			let mut to = 0;
+			while to < 64 {
+				out.below[attacker][from][to] = (t.attacks[attacker][from] & ((1u64 << to) - 1)).count_ones() as u8;
+				to += 1;
+			}
+			from += 1;
+		}
+		attacker += 1;
+	}
+	out
+};
+
+/// Feature index of a pair already seen from the perspective: `attacker`/`attacked` are color * 6 + type with color
 /// 0 = the perspective's side, squares flipped for it and mirrored. None for the pairs left out.
-#[inline]
+/// Worked out directly: what `INDEX` is checked against.
+#[cfg(test)]
 fn relative_index(attacker: usize, from: usize, attacked: usize, to: usize) -> Option<usize> {
 	let (at, qt) = (attacker % 6, attacked % 6);
 	let slot = MAP[at][qt];
@@ -163,23 +214,27 @@ fn relative_index(attacker: usize, from: usize, attacked: usize, to: usize) -> O
 	)
 }
 
-/// Feature index of a pair on the real board (pieces colour * 6 + type, White = 0) for `persp`, its file flipped when
+/// Feature index of a pair on the real board (pieces color * 6 + type, White = 0) for `persp`, its file flipped when
 /// `flip` (king on files e-h). None for the pairs left out.
 #[inline]
 pub fn feature(persp: Color, flip: bool, attacker: usize, from: u8, attacked: usize, to: u8) -> Option<usize> {
-	let (mut from, mut to) = (from as usize, to as usize);
-	let (mut attacker, mut attacked) = (attacker, attacked);
-	if persp == Color::Black {
-		attacker = (attacker + 6) % 12;
-		attacked = (attacked + 6) % 12;
-		from ^= 56;
-		to ^= 56;
-	}
-	if flip {
-		from ^= 7;
-		to ^= 7;
-	}
-	relative_index(attacker, from, attacked, to)
+	let i = feature_or_past_end(persp, flip, attacker, from, attacked, to);
+	(i < THREAT_FEATURES).then_some(i)
+}
+
+/// `feature` without the branch: something >= `THREAT_FEATURES` for the pairs left out
+#[inline]
+pub fn feature_or_past_end(persp: Color, flip: bool, attacker: usize, from: u8, attacked: usize, to: u8) -> usize {
+	/// Black sees the colors swapped
+	const SEEN_AS: [[u8; 12]; 2] = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], [6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4, 5]];
+	let black = persp == Color::Black;
+	let turn = black as usize * 56 ^ flip as usize * 7;
+	let (from, to) = (from as usize ^ turn, to as usize ^ turn);
+	let seen_as = &SEEN_AS[black as usize];
+	let (attacker, attacked) = (seen_as[attacker] as usize, seen_as[attacked] as usize);
+	(INDEX.pair[attacker][attacked][(from < to) as usize]
+		+ INDEX.square_offset[attacker][from]
+		+ INDEX.below[attacker][from][to] as u32) as usize
 }
 
 /// A pair as one number: attacker (4 bits), to, from, attacked (4 bits): the order `for_each_threat` makes them in
@@ -252,6 +307,29 @@ pub fn features(pieces: &[[Bitboard; 6]; 2], persp: Color, flip: bool) -> Vec<us
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// The lookups give what working the index out does, for every pair on every square it can attack
+	#[test]
+	fn lookups_match_the_index() {
+		for a in 0..12 {
+			for q in 0..12 {
+				for from in 0..64 {
+					for to in 0..64 {
+						if TABLES.attacks[a][from] & (1 << to) == 0 {
+							continue;
+						}
+						let want = relative_index(a, from, q, to);
+						let got = feature(Color::White, false, a, from as u8, q, to as u8);
+						assert_eq!(got, want, "{a} on {from}, {q} on {to}");
+						// Black, mirrored: the same pair with the colours swapped and the board turned around
+						let (a, q) = ((a + 6) % 12, (q + 6) % 12);
+						let (from, to) = (from as u8 ^ 63, to as u8 ^ 63);
+						assert_eq!(feature(Color::Black, true, a, from, q, to), want);
+					}
+				}
+			}
+		}
+	}
 
 	/// Every pair the index can be asked for lands inside the block, and no two pairs share an index
 	#[test]
