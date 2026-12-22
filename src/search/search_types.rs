@@ -261,7 +261,8 @@ impl SearchData {
 			let eval = self.nnue.evaluate(&self.board);
 			// Game start: 78 material : Can get higher if we promote to a queen
 			let m = self.board.material().min(78) as usize;
-			eval * MATERIAL_SCALE[m] / 1024
+			let scale = 1024 + (MATERIAL_SCALE[m] - 1024) * params::MAT_SCALE_STRENGTH / 1024;
+			eval * scale / 1024
 		} else {
 			self.board.evaluate()
 		}
