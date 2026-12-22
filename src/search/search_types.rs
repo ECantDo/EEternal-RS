@@ -15,7 +15,7 @@ use crate::{
 		MAX_PLY,
 		color::Color,
 		moves::Move,
-		piece::{Piece, PieceType},
+		piece::Piece,
 		score::{Score, ScoreType},
 		square::Square,
 		tt::TranspositionTable,
@@ -136,6 +136,14 @@ pub struct SearchData {
 	pub nmp_min_ply: i32,
 }
 
+const MATERIAL_SCALE: [i32; 79] = [
+	496, 496, 496, 496, 496, 496, 496, 496, 496, 496, 496, 496, 496, 496, 496, 496, 496, 496, 511,
+	525, 539, 554, 568, 583, 598, 613, 628, 643, 658, 673, 687, 702, 717, 731, 745, 759, 773, 787,
+	800, 813, 826, 839, 851, 863, 874, 886, 897, 908, 919, 930, 940, 950, 961, 971, 981, 992, 1002,
+	1013, 1024, 1035, 1047, 1059, 1072, 1086, 1100, 1116, 1132, 1150, 1169, 1189, 1212, 1237, 1264,
+	1293, 1326, 1363, 1404, 1450, 1501,
+];
+
 impl SearchData {
 	pub fn new(shared: Arc<SharedData>) -> Self {
 		Self::for_thread(shared, 0)
@@ -250,7 +258,10 @@ impl SearchData {
 	pub fn evaluate(&mut self) -> i32 {
 		// return self.board.evaluate();
 		if self.nnue.is_active() {
-			self.nnue.evaluate(&self.board)
+			let eval = self.nnue.evaluate(&self.board);
+			// Game start: 78 material : Can get higher if we promote to a queen
+			let m = self.board.material().min(78) as usize;
+			eval * MATERIAL_SCALE[m] / 1024
 		} else {
 			self.board.evaluate()
 		}
@@ -331,11 +342,7 @@ impl SearchData {
 		let time_ms = self.elapsed_ms();
 		let nodes = self.nodes();
 		let nps: u128 = (nodes as u128) * 1_000_000 / self.elapsed_us().max(1);
-		let material = (self.board.pieces(PieceType::Pawn).popcount()
-			+ 3 * (self.board.pieces(PieceType::Knight).popcount()
-				+ self.board.pieces(PieceType::Bishop).popcount())
-			+ 5 * self.board.pieces(PieceType::Rook).popcount()
-			+ 9 * self.board.pieces(PieceType::Queen).popcount()) as i32;
+		let material = self.board.material();
 
 		let mut uci_out = String::from(format!(
 			"info depth {} seldepth {} multipv {} ",

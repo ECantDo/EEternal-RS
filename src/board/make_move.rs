@@ -111,8 +111,7 @@ impl Board {
 			if mv.is_promotion() {
 				let new_piece = Piece::new(stm, mv.promotion_piece_type());
 				self.add_piece(new_piece, to);
-				self.board_state.material +=
-					new_piece.value() - Piece::new(stm, PieceType::Pawn).value();
+				self.board_state.material += new_piece.wdl_value() - 1;
 			} else {
 				self.add_piece(my_piece, to);
 
@@ -125,7 +124,9 @@ impl Board {
 			}
 		}
 
-		self.board_state.material -= self.board_state.captured.value();
+		self.board_state.material -= self.board_state.captured.wdl_value();
+		#[cfg(debug_assertions)]
+		self.assert_material_consistent();
 
 		self.board_state
 			.hash_keys
@@ -384,7 +385,6 @@ impl Board {
 
 	#[cfg(debug_assertions)]
 	fn assert_material_consistent(&self) {
-		use crate::types::color::Color;
 		let mut recomputed = 0;
 		for pt in [
 			PieceType::Pawn,
@@ -393,14 +393,10 @@ impl Board {
 			PieceType::Rook,
 			PieceType::Queen,
 		] {
-			recomputed +=
-				self.colored_pieces(Color::White, pt).popcount() as i32 * PieceType::value(pt);
-			recomputed -=
-				self.colored_pieces(Color::Black, pt).popcount() as i32 * PieceType::value(pt);
+			recomputed += self.pieces(pt).popcount() as i32 * pt.wdl_value();
 		}
 		debug_assert_eq!(
-			recomputed * 100 / 100,
-			self.board_state.material,
+			recomputed, self.board_state.material,
 			"material cache desynced"
 		);
 	}

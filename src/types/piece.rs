@@ -77,6 +77,10 @@ impl Piece {
 		self.piece_type().value()
 	}
 
+	pub const fn wdl_value(self) -> i32 {
+		self.piece_type().wdl_value()
+	}
+
 	pub const fn from_index(i: usize) -> Self {
 		debug_assert!(i < Self::NUM);
 		unsafe { std::mem::transmute(i as u8) }
@@ -163,6 +167,16 @@ impl PieceType {
 			Self::Queen => crate::params::QUEEN_VALUE,
 			Self::King => 0,
 			Self::None => 0,
+		}
+	}
+
+	pub const fn wdl_value(self) -> i32 {
+		match self {
+			Self::Pawn => 1,
+			Self::Knight | Self::Bishop => 3,
+			Self::Rook => 5,
+			Self::Queen => 9,
+			Self::King | Self::None => 0,
 		}
 	}
 }

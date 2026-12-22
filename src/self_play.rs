@@ -266,17 +266,9 @@ fn game_ply(board: &Board) -> usize {
 	board.full_move_number() * 2 + usize::from(board.side_to_move() == Color::Black)
 }
 
-/// Material as the WDL model counts it (pawns 1, minors 3, rooks 5, queens 9)
-fn wdl_material(board: &Board) -> i32 {
-	(board.pieces(PieceType::Pawn).popcount()
-		+ 3 * (board.pieces(PieceType::Knight).popcount() + board.pieces(PieceType::Bishop).popcount())
-		+ 5 * board.pieces(PieceType::Rook).popcount()
-		+ 9 * board.pieces(PieceType::Queen).popcount()) as i32
-}
-
 /// Expected score (0..1) of a side-to-move score, from the engine's WDL model
 fn expected_score(score: i32, board: &Board) -> f64 {
-	let (w, d, _) = Score::to_wdl(score, wdl_material(board));
+	let (w, d, _) = Score::to_wdl(score, board.material());
 	(w as f64 + d as f64 / 2.0) / 1000.0
 }
 
